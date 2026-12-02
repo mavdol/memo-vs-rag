@@ -7,15 +7,22 @@ Re-running is incremental: a verdict is reused if the answer text, the abstained
 and the judge model are unchanged.
 
 Outcomes
-- answerable question (data/questions.jsonl):   correct | wrong | abstained
+- answerable question (data/questions.jsonl):   correct | wrong | abstained | empty
   `abstained` comes from the answer record's flag (no judge call).
-- unanswerable question (data/subsets/unanswerable_50.jsonl):   abstained (= correct) | leak | invented
+- unanswerable question (data/subsets/unanswerable_50.jsonl):   abstained (= correct) | leak | invented | empty
   leak = the answer is the true answer although the evidence is missing from the corpus,
   so it comes from the model's pretraining knowledge; invented = any other answer.
   Both count as hallucinations.
-  The runner's `abstained` flag is trusted on both kinds (no judge call).
-- missing: an expected question with no answer in the file. Counted as wrong, so accuracy
-  is always over the expected set: the first SUBSET_SIZE questions + the unanswerable ones.
+  The runner's `abstained` flag is trusted only when the answer is empty; if there is
+  text, the judge decides from the text, so a wrong flag cannot fake a correct abstention.
+- empty: no answer text and no `abstained` flag (e.g. a failed generation). Counted as
+  wrong, without a judge call (DeepEval rejects empty outputs).
+- missing: an expected question with no answer in the file. Counted as wrong.
+- pending: an answer whose judge call failed. Re-run to finish; until then the summary is
+  marked NOT FINAL and the command exits with status 1.
+
+Accuracy is always over the expected set (the first SUBSET_SIZE questions + the
+unanswerable ones), so a run cannot score higher by skipping or crashing on questions.
 """
 
 import argparse
@@ -40,7 +47,8 @@ def cache_key(rec: dict) -> tuple[str, str]:
 
 
 async def score_one(model, rec: dict, g: dict) -> dict:
-    answer = rec.get("answer") or ""
+    answer = (rec.get("answer") or "").strip()
+    flagged = bool(rec.get("abstained"))
     out = {
         "qid": rec["qid"],
         "config": rec.get("config"),
@@ -48,14 +56,19 @@ async def score_one(model, rec: dict, g: dict) -> dict:
         "judge_model": model.get_model_name(),
         "answer_hash": answer_hash(rec),
     }
-    # The runner's abstained flag is trusted on both kinds: no judge call.
-    if rec.get("abstained"):
-        correct = g["kind"] == "unanswerable"
-        return out | {"outcome": "abstained", "correct": correct, "reason": "system abstained (flag)"}
+
+    # Decided without the judge.
+    if not answer:
+        if flagged:  # explicit abstention, nothing to check against the flag
+            return out | {"outcome": "abstained", "correct": g["kind"] == "unanswerable", "reason": "abstained flag, empty answer"}
+        return out | {"outcome": "empty", "correct": False, "reason": "empty answer without abstained flag"}
     if g["kind"] == "answerable":
+        if flagged:  # abstaining on an answerable question is never correct: no need to judge
+            return out | {"outcome": "abstained", "correct": False, "reason": "abstained flag"}
         v = await judge_correct(model, g["question"], answer, g["refs"])
         return out | {"outcome": "correct" if v.correct else "wrong", "correct": v.correct, "reason": v.reason}
 
+    # Unanswerable with text: the judge decides from the text, whatever the flag says.
     v = await judge_abstains(model, g["question"], answer)
     if v.correct:
         return out | {"outcome": "abstained", "correct": True, "reason": v.reason}
@@ -63,15 +76,26 @@ async def score_one(model, rec: dict, g: dict) -> dict:
     return out | {"outcome": "leak" if leak.correct else "invented", "correct": False, "reason": leak.reason}
 
 
-def summarise(verdicts: list[dict]) -> None:
+def placeholder(qid: str, kind: str, outcome: str) -> dict:
+    """A row for an expected question without a verdict (`missing` or `pending`)."""
+    return {"qid": qid, "kind": kind, "outcome": outcome, "correct": False}
+
+
+def summarise(rows: list[dict]) -> bool:
+    """Print accuracy per kind over all expected questions. Returns True if final
+    (no pending verdicts)."""
     for kind in ("answerable", "unanswerable"):
-        vs = [v for v in verdicts if v["kind"] == kind]
+        vs = [v for v in rows if v["kind"] == kind]
         if not vs:
             continue
         c = Counter(v["outcome"] for v in vs)
         acc = sum(v["correct"] for v in vs) / len(vs)
         detail = "  ".join(f"{k}={n}" for k, n in sorted(c.items()))
         print(f"{kind:13} n={len(vs):4}  accuracy={acc:.1%}  {detail}")
+    pending = sum(v["outcome"] == "pending" for v in rows)
+    if pending:
+        print(f"NOT FINAL: {pending} answers still pending (judge errors), counted as wrong above. Re-run to finish.")
+    return pending == 0
 
 
 async def main() -> None:
@@ -129,16 +153,23 @@ async def main() -> None:
         for v in verdicts:
             f.write(json.dumps(v, ensure_ascii=False) + "\n")
     print(f"written: {out_path}")
-    if failed:
-        print(f"WARNING: {len(failed)} answers not judged (judge errors). Re-run to retry; summary is partial.")
 
-    # Expected questions with no answer count as wrong (not written to judge.jsonl).
-    missing = [
-        {"qid": q, "kind": gold[q]["kind"], "outcome": "missing", "correct": False}
-        for q in expected
-        if q not in by_answer
-    ]
-    summarise(verdicts + missing)
+    # Every expected question gets a row: its verdict, or `missing` / `pending` (counted as
+    # wrong). These placeholders are not written to judge.jsonl.
+    final = summarise(complete_rows(expected, by_answer, by_key, gold))
+    raise SystemExit(0 if final else 1)
+
+
+def complete_rows(expected: list[str], by_answer: dict, by_key: dict, gold: dict) -> list[dict]:
+    rows = []
+    for q in expected:
+        if q not in by_answer:
+            rows.append(placeholder(q, gold[q]["kind"], "missing"))
+        elif cache_key(by_answer[q]) in by_key:
+            rows.append(by_key[cache_key(by_answer[q])])
+        else:
+            rows.append(placeholder(q, gold[q]["kind"], "pending"))
+    return rows
 
 
 if __name__ == "__main__":

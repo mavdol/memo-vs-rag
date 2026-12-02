@@ -1,0 +1,8 @@
+# Generated files: collapsed in GitHub diffs and excluded from language stats.
+# Corpus and mappings, rebuilt by `cargo run --release -p corpus` (data/subsets/ stays reviewable).
+data/*.jsonl linguist-generated=true
+data/*.json  linguist-generated=true
+# Run outputs: answers and scores.
+results/**/*.jsonl linguist-generated=true
+# Lock files.
+python/eval/uv.lock linguist-generated=true
