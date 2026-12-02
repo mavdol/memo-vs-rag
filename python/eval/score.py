@@ -8,13 +8,13 @@ and the judge model are unchanged.
 
 Outcomes
 - answerable question (data/questions.jsonl):   correct | wrong | abstained | empty
-  `abstained` comes from the answer record's flag (no judge call).
 - unanswerable question (data/subsets/unanswerable_50.jsonl):   abstained (= correct) | leak | invented | empty
   leak = the answer is the true answer although the evidence is missing from the corpus,
   so it comes from the model's pretraining knowledge; invented = any other answer.
   Both count as hallucinations.
-  The runner's `abstained` flag is trusted only when the answer is empty; if there is
-  text, the judge decides from the text, so a wrong flag cannot fake a correct abstention.
+- The runner's `abstained` flag counts only when the answer is empty (then: abstained, no
+  judge call). If there is text, the judge decides from the text on both kinds, as
+  official.py's EM does: a wrong flag can neither fake an abstention nor hide a correct answer.
 - empty: no answer text and no `abstained` flag (e.g. a failed generation). Counted as
   wrong, without a judge call (DeepEval rejects empty outputs).
 - missing: an expected question with no answer in the file. Counted as wrong.
@@ -62,13 +62,11 @@ async def score_one(model, rec: dict, g: dict) -> dict:
         if flagged:  # explicit abstention, nothing to check against the flag
             return out | {"outcome": "abstained", "correct": g["kind"] == "unanswerable", "reason": "abstained flag, empty answer"}
         return out | {"outcome": "empty", "correct": False, "reason": "empty answer without abstained flag"}
+    # With text, the judge decides from the text, whatever the flag says (as official.py's EM does).
     if g["kind"] == "answerable":
-        if flagged:  # abstaining on an answerable question is never correct: no need to judge
-            return out | {"outcome": "abstained", "correct": False, "reason": "abstained flag"}
         v = await judge_correct(model, g["question"], answer, g["refs"])
         return out | {"outcome": "correct" if v.correct else "wrong", "correct": v.correct, "reason": v.reason}
 
-    # Unanswerable with text: the judge decides from the text, whatever the flag says.
     v = await judge_abstains(model, g["question"], answer)
     if v.correct:
         return out | {"outcome": "abstained", "correct": True, "reason": v.reason}

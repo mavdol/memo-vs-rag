@@ -101,10 +101,13 @@ def test_flag_with_text_on_unanswerable_is_judged_on_the_text(judge):
     assert judge.calls == [("abstention", "I don't know.")]
 
 
-def test_flag_on_answerable_is_abstained_without_judge(judge):
-    v = run({"qid": "a1", "answer": "I don't know.", "abstained": True})
-    assert (v["outcome"], v["correct"]) == ("abstained", False)
-    assert judge.calls == []
+@pytest.mark.parametrize("verdict, outcome", [(True, "correct"), (False, "wrong")])
+def test_flag_with_text_on_answerable_is_judged_on_the_text(judge, verdict, outcome):
+    # Same rule as official.py: the text is scored, the flag is ignored.
+    judge.correct = verdict
+    v = run({"qid": "a1", "answer": "x", "abstained": True})
+    assert (v["outcome"], v["correct"]) == (outcome, verdict)
+    assert judge.calls == [("correctness", "x")]
 
 
 @pytest.mark.parametrize("qid", ["a1", "u1"])
