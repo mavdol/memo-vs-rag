@@ -1,4 +1,4 @@
-"""d3 — Sample unanswerable questions with partial evidence in the corpus.
+"""Sample unanswerable questions with partial evidence in the corpus.
 
 A candidate is a MuSiQue Ans dev question OUTSIDE the MSQ1000 subset such that:
   - at least one of its supporting paragraphs is in the memory corpus

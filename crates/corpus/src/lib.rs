@@ -3,7 +3,7 @@
 //! An ID is `slug(title)#hash8`, where `hash8` is the first 8 hex chars of
 //! SHA-256(title + "\n" + normalised text). It is computed once when the corpus
 //! is built and then treated as the paragraph's identity: if a paragraph is
-//! later edited (bonus b1), it keeps its ID and only its content changes.
+//! later edited, it keeps its ID and only its content changes.
 
 use sha2::{Digest, Sha256};
 

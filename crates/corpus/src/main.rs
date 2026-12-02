@@ -1,4 +1,4 @@
-//! d4 — Build the corpus and the question mappings from MuSiQue + MeMo's subset.
+//! Build the corpus and the question mappings from MuSiQue + MeMo's subset.
 //!
 //! Outputs (in `--data-dir`):
 //! - `corpus.jsonl`: one line per unique paragraph `{id, title, text, in_memory}`, sorted by id.
