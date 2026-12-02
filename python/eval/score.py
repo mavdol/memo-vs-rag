@@ -1,9 +1,10 @@
 """Score one configuration's answers with the LLM judge.
 
-    uv run score.py results/<config>/answers.jsonl [--judge JUDGE|CROSSCHECK] [--concurrency 4]
+    uv run score.py results/<config>/answers.jsonl [--judge JUDGE|CROSSCHECK] [--concurrency 4] [--subset-size N]
 
 Writes `judge.jsonl` next to the answers (one verdict per qid) and prints a summary.
-Re-running is incremental: a verdict is reused if the answer text and judge model are unchanged.
+Re-running is incremental: a verdict is reused if the answer text, the abstained flag
+and the judge model are unchanged.
 
 Outcomes
 - answerable question (data/questions.jsonl):   correct | wrong | abstained
@@ -12,6 +13,9 @@ Outcomes
   leak = the answer is the true answer although the evidence is missing from the corpus,
   so it comes from the model's pretraining knowledge; invented = any other answer.
   Both count as hallucinations.
+  The runner's `abstained` flag is trusted on both kinds (no judge call).
+- missing: an expected question with no answer in the file. Counted as wrong, so accuracy
+  is always over the expected set: the first SUBSET_SIZE questions + the unanswerable ones.
 """
 
 import argparse
@@ -21,12 +25,18 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from gold import load_gold, load_jsonl
+from gold import load_gold, load_jsonl, select_answers, subset_size
 from judge import OpenAICompatJudge, judge_abstains, judge_correct
 
 
-def answer_hash(answer: str) -> str:
-    return hashlib.sha256(answer.encode()).hexdigest()[:16]
+def answer_hash(rec: dict) -> str:
+    """Identifies what was judged: the answer text and the abstained flag."""
+    key = ("abstained\n" if rec.get("abstained") else "") + (rec.get("answer") or "")
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def cache_key(rec: dict) -> tuple[str, str]:
+    return rec["qid"], answer_hash(rec)
 
 
 async def score_one(model, rec: dict, g: dict) -> dict:
@@ -36,11 +46,13 @@ async def score_one(model, rec: dict, g: dict) -> dict:
         "config": rec.get("config"),
         "kind": g["kind"],
         "judge_model": model.get_model_name(),
-        "answer_hash": answer_hash(answer),
+        "answer_hash": answer_hash(rec),
     }
+    # The runner's abstained flag is trusted on both kinds: no judge call.
+    if rec.get("abstained"):
+        correct = g["kind"] == "unanswerable"
+        return out | {"outcome": "abstained", "correct": correct, "reason": "system abstained (flag)"}
     if g["kind"] == "answerable":
-        if rec.get("abstained"):
-            return out | {"outcome": "abstained", "correct": False, "reason": "system abstained"}
         v = await judge_correct(model, g["question"], answer, g["refs"])
         return out | {"outcome": "correct" if v.correct else "wrong", "correct": v.correct, "reason": v.reason}
 
@@ -67,14 +79,13 @@ async def main() -> None:
     ap.add_argument("answers", type=Path)
     ap.add_argument("--judge", default="JUDGE", help="env prefix: JUDGE or CROSSCHECK")
     ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--subset-size", type=int, default=subset_size(), help="default: SUBSET_SIZE in .env, else 1000")
     args = ap.parse_args()
 
     model = OpenAICompatJudge(args.judge, args.concurrency)
     gold = load_gold()
-    answers = load_jsonl(args.answers)
-    unknown = [a["qid"] for a in answers if a["qid"] not in gold]
-    if unknown:
-        raise SystemExit(f"{len(unknown)} unknown qids, e.g. {unknown[:3]}")
+    expected, by_answer = select_answers(load_jsonl(args.answers), gold, args.subset_size)
+    answers = [by_answer[q] for q in expected if q in by_answer]
 
     suffix = "" if args.judge == "JUDGE" else f".{args.judge.lower()}"
     out_path = args.answers.with_name(f"judge{suffix}.jsonl")
@@ -84,7 +95,7 @@ async def main() -> None:
         if v["judge_model"] == model.get_model_name()
     }
 
-    todo = [a for a in answers if (a["qid"], answer_hash(a.get("answer") or "")) not in cached]
+    todo = [a for a in answers if cache_key(a) not in cached]
     print(f"{len(answers)} answers, {len(answers) - len(todo)} cached, {len(todo)} to judge with {model.get_model_name()}")
 
     # Append each verdict as soon as it is ready, so a crash keeps the work done so far.
@@ -110,16 +121,24 @@ async def main() -> None:
             if len(results) % 50 == 0:
                 print(f"  {len(results)}/{len(todo)}")
 
-    by_qid = {v["qid"]: v for v in cached.values()} | {v["qid"]: v for v in results}
-    verdicts = [by_qid[a["qid"]] for a in answers if a["qid"] in by_qid]
+    # Keyed by (qid, answer hash): a verdict left over for an older answer is never reused.
+    by_key = cached | {(v["qid"], v["answer_hash"]): v for v in results}
+    verdicts = [by_key[cache_key(a)] for a in answers if cache_key(a) in by_key]
 
-    with out_path.open("w") as f:  # final rewrite: one line per qid, in answer order
+    with out_path.open("w") as f:  # final rewrite: one line per qid, in expected order
         for v in verdicts:
             f.write(json.dumps(v, ensure_ascii=False) + "\n")
     print(f"written: {out_path}")
     if failed:
         print(f"WARNING: {len(failed)} answers not judged (judge errors). Re-run to retry; summary is partial.")
-    summarise(verdicts)
+
+    # Expected questions with no answer count as wrong (not written to judge.jsonl).
+    missing = [
+        {"qid": q, "kind": gold[q]["kind"], "outcome": "missing", "correct": False}
+        for q in expected
+        if q not in by_answer
+    ]
+    summarise(verdicts + missing)
 
 
 if __name__ == "__main__":

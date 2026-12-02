@@ -17,6 +17,9 @@ Scope, as in the official script (evaluate_v1.0.py in the same repo): answerable
 questions only. Unanswerable questions are scored by the judge (score.py), on abstention.
 Support is computed only for records that carry a `sources` field; a system that never
 cites paragraphs (e.g. a memory model answering alone) gets `null`, not 0.
+
+Scores are over the expected set (the first SUBSET_SIZE questions, `--subset-size`): an
+expected question with no answer counts as EM = F1 = 0 (support 0 if the configuration cites).
 """
 
 import argparse
@@ -26,7 +29,7 @@ import re
 import string
 from pathlib import Path
 
-from gold import load_gold, load_jsonl
+from gold import load_gold, load_jsonl, select_answers, subset_size
 
 # --- Answer metrics (MuSiQue's metrics/answer.py) ------------------------------------------
 
@@ -97,7 +100,8 @@ def score(rec: dict, g: dict) -> dict:
 
 def summarise(rows: list[dict]) -> None:
     n = len(rows)
-    print(f"answerable n={n}  EM={sum(r['em'] for r in rows) / n:.1%}  F1={sum(r['f1'] for r in rows) / n:.1%}")
+    missing = sum(bool(r.get("missing")) for r in rows)
+    print(f"answerable n={n} (missing={missing})  EM={sum(r['em'] for r in rows) / n:.1%}  F1={sum(r['f1'] for r in rows) / n:.1%}")
     sup = [r["support"] for r in rows if r["support"] is not None]
     if sup:
         avg = {k: sum(s[k] for s in sup) / len(sup) for k in ("precision", "recall", "f1", "em")}
@@ -109,20 +113,29 @@ def summarise(rows: list[dict]) -> None:
         print("support    n/a (no `sources` field in the answers)")
 
 
+def missing_row(qid: str, cites: bool) -> dict:
+    """An expected question with no answer: scored as wrong (and as citing nothing, if the
+    configuration cites at all)."""
+    support = dict.fromkeys(("precision", "recall", "f1", "em"), 0.0) if cites else None
+    return {"qid": qid, "config": None, "em": 0, "f1": 0.0, "support": support, "missing": True}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("answers", type=Path)
+    ap.add_argument("--subset-size", type=int, default=subset_size(), help="default: SUBSET_SIZE in .env, else 1000")
     args = ap.parse_args()
 
     gold = load_gold()
-    answers = load_jsonl(args.answers)
-    unknown = [a["qid"] for a in answers if a["qid"] not in gold]
-    if unknown:
-        raise SystemExit(f"{len(unknown)} unknown qids, e.g. {unknown[:3]}")
-
-    rows = [score(a, gold[a["qid"]]) for a in answers if gold[a["qid"]]["kind"] == "answerable"]
+    expected, by_qid = select_answers(load_jsonl(args.answers), gold, args.subset_size)
+    cites = any("sources" in a for a in by_qid.values())
+    rows = [
+        score(by_qid[q], gold[q]) if q in by_qid else missing_row(q, cites)
+        for q in expected
+        if gold[q]["kind"] == "answerable"
+    ]
     if not rows:
-        raise SystemExit("no answerable questions in this file")
+        raise SystemExit("no answerable questions expected")
 
     out_path = args.answers.with_name("official.jsonl")
     with out_path.open("w") as f:

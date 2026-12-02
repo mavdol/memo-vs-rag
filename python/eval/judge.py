@@ -26,12 +26,9 @@ os.environ.setdefault("DEEPEVAL_PER_TASK_TIMEOUT_SECONDS", "600")
 from deepeval.metrics import GEval  # noqa: E402
 from deepeval.models import DeepEvalBaseLLM  # noqa: E402
 from deepeval.test_case import LLMTestCase, SingleTurnParams  # noqa: E402
-from dotenv import load_dotenv  # noqa: E402
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI  # noqa: E402
 
-from gold import ROOT  # noqa: E402
-
-load_dotenv(ROOT / ".env")
+import gold  # noqa: E402, F401  (loads .env)
 
 # Same sampling as MeMo's judge client (temperature 0, top_p 0.95).
 # max_tokens raised from 512 to avoid truncated JSON; it does not change the verdict.

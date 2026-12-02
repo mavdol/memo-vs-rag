@@ -29,3 +29,7 @@ data/raw/
 .venv/
 __pycache__/
 .DS_Store
+
+# Python tooling
+.pytest_cache/
+.deepeval/

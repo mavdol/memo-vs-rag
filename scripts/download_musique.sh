@@ -21,4 +21,6 @@ else
   mv "$TMP"/data/*.json "$TMP"/data/*.jsonl "$DEST"/
 fi
 
-(cd "$DEST" && shasum -a 256 -c "$SUMS")
+# macOS ships shasum; most Linux distributions ship sha256sum.
+if command -v sha256sum >/dev/null; then SHA=(sha256sum); else SHA=(shasum -a 256); fi
+(cd "$DEST" && "${SHA[@]}" -c "$SUMS")
