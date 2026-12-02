@@ -10,8 +10,9 @@ import argparse
 import asyncio
 from pathlib import Path
 
+from gold import load_gold, load_jsonl
 from judge import OpenAICompatJudge
-from score import load_gold, load_jsonl, score_one
+from score import score_one
 
 CASES = Path(__file__).with_name("judge_cases.jsonl")
 

@@ -1,12 +1,17 @@
 """LLM judge for answer correctness and abstention.
 
-Correctness uses MeMo's DeepEval GEval rubric verbatim (`run_evaluation_multi_answer` in
-MeMo/evaluation_pipeline/deepeval_utils.py, commit a679d32): binary score, reference
-answers = MuSiQue answer + aliases. Abstention uses a second binary GEval rubric of ours,
-for the unanswerable set.
+Correctness reuses, word for word, the rubric that the MeMo paper ("MeMo: Memory as a
+Model", https://arxiv.org/abs/2605.15156) used to score MuSiQue: a DeepEval GEval metric
+with a binary score, where the reference answers are the MuSiQue answer plus its aliases.
+Source: `run_evaluation_multi_answer` in
+https://github.com/arunv3rma/MeMo/blob/a679d322cf7723185f14603a67595bf0bdf98c69/evaluation_pipeline/deepeval_utils.py
+Keeping their rubric makes our accuracy numbers comparable with the paper's.
+
+Abstention (for questions that cannot be answered from the corpus) uses a second binary
+GEval rubric, written by us.
 
 The judge model is any OpenAI-compatible endpoint, configured by env prefix:
-JUDGE_* (main) or CROSSCHECK_* (optional second judge).
+JUDGE_* (main) or CROSSCHECK_* (optional second judge). See .env.example.
 """
 
 import asyncio
@@ -14,7 +19,6 @@ import os
 import random
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
 os.environ.setdefault("DEEPEVAL_PER_TASK_TIMEOUT_SECONDS", "600")
@@ -25,10 +29,11 @@ from deepeval.test_case import LLMTestCase, SingleTurnParams  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[2]
+from gold import ROOT  # noqa: E402
+
 load_dotenv(ROOT / ".env")
 
-# Same sampling as MeMo's judge (HedgingVLLMJudge → temperature 0, top_p 0.95).
+# Same sampling as MeMo's judge client (temperature 0, top_p 0.95).
 # max_tokens raised from 512 to avoid truncated JSON; it does not change the verdict.
 TEMPERATURE = 0.0
 TOP_P = 0.95
@@ -105,7 +110,7 @@ class OpenAICompatJudge(DeepEvalBaseLLM):
 
 # --- Rubrics -----------------------------------------------------------------------------
 
-# Verbatim from MeMo `run_evaluation_multi_answer` (used for their MuSiQue eval).
+# Verbatim from MeMo's `run_evaluation_multi_answer` (see the module docstring for the link).
 CORRECTNESS_CRITERIA = "Determine whether the actual output is factually correct based on the expected output."
 CORRECTNESS_STEPS = [
     "If the actual output provides a fuller or more complete form of any reference answer, treat this as correct. This includes cases where the actual output contains a reference answer as a recognisable subset, such as a full formal name encompassing a familiar short name, a location expanded with additional geographic context, a title extended with a subtitle or clarifying phrase, a bare value embedded within a descriptive sentence, or an alternate or translated form appended after a separator — provided the core answer remains identifiable and unambiguous.",
@@ -146,7 +151,7 @@ class Verdict:
 
 
 def format_references(answers: list[str]) -> str:
-    """MeMo's multi-answer format."""
+    """References in the format MeMo's rubric expects: one 'Answer N: …' line each."""
     return "\n".join(f"Answer {i + 1}: {a}" for i, a in enumerate(answers))
 
 

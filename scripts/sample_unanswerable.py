@@ -1,12 +1,26 @@
 """Sample unanswerable questions with partial evidence in the corpus.
 
-A candidate is a MuSiQue Ans dev question OUTSIDE the MSQ1000 subset such that:
+Terms:
+  - the 1,000 questions: the MuSiQue subset used by the MeMo paper
+    (data/subsets/msq1000_question_ids.txt, copied from the MeMo repo).
+  - full corpus: every paragraph attached to those 1,000 questions in MuSiQue
+    (supporting paragraphs + distractors).
+  - memory corpus: the part of the full corpus MeMo trains its memory on: supporting
+    paragraphs + a few hard-negative distractors per question
+    (data/subsets/musique_negative_N_doc_ids_per_query.json).
+
+MuSiQue's own unanswerable versions can't be used here: they are the same 1,000 questions
+with one supporting paragraph removed from their context, but that paragraph is still
+in our shared corpus, so they would actually be answerable.
+
+Instead, a candidate is a question from the MuSiQue-Ans dev set, outside the 1,000, where:
   - at least one of its supporting paragraphs is in the memory corpus
     (the system finds relevant-looking evidence), and
   - at least one supporting paragraph is absent from the full corpus
     (a hop is missing everywhere, so the question cannot be answered), and
   - no missing paragraph shares its Wikipedia title with any corpus paragraph
     (another paragraph of the same page could contain the missing fact).
+The question's own paragraphs are never added to any corpus.
 
 Usage: python3 -I scripts/sample_unanswerable.py [--n 50] [--seed 42]
 Writes data/subsets/unanswerable_50.jsonl

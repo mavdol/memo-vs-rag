@@ -1,10 +1,23 @@
-//! Build the corpus and the question mappings from MuSiQue + MeMo's subset.
+//! Build the corpus and the question mappings.
+//!
+//! Inputs (in `--data-dir`):
+//! - `raw/musique/musique_ans_v1.0_dev.jsonl`: MuSiQue-Ans dev set (scripts/download_musique.sh).
+//!   Each question comes with ~20 Wikipedia paragraphs: its supporting paragraphs + distractors.
+//! - `subsets/msq1000_question_ids.txt`: the 1,000 questions used by the MeMo paper.
+//! - `subsets/musique_negative_N_doc_ids_per_query.json`: for each question, the hard-negative
+//!   distractors MeMo adds to its training data (N = number of hops).
+//!
+//! The same paragraph is often attached to several questions; it is stored once, under a
+//! stable content-derived ID (see `lib.rs`).
 //!
 //! Outputs (in `--data-dir`):
-//! - `corpus.jsonl`: one line per unique paragraph `{id, title, text, in_memory}`, sorted by id.
-//! - `questions.jsonl`: one line per subset question, in MeMo's order:
+//! - `corpus.jsonl`: one line per unique paragraph `{id, title, text, in_memory}`, sorted by
+//!   id. `in_memory` marks the paragraphs MeMo trains on (supporting + hard negatives);
+//!   the others are the remaining distractors.
+//! - `questions.jsonl`: one line per question, in MeMo's order:
 //!   `{qid, question, answer, answer_aliases, supporting (hop order), negatives}`.
-//! - `memo_id_map.json`: MeMo positional docid (`<qid>_para<idx>_chunk0`) → our id.
+//! - `memo_id_map.json`: MeMo's paragraph IDs → our IDs. MeMo names a paragraph by its
+//!   position in a question (`<qid>_para<idx>_chunk0`), so one paragraph has several MeMo IDs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -102,7 +115,7 @@ fn main() -> Result<()> {
         qids.len()
     );
 
-    // Deduplicate by (title, normalised text); first occurrence in subset order wins.
+    // Deduplicate by (title, normalised text); the first occurrence, in question order, wins.
     let mut passages: Vec<Passage> = Vec::new();
     let mut by_key: HashMap<(String, String), usize> = HashMap::new();
     let mut id_owner: HashMap<String, (String, String)> = HashMap::new();

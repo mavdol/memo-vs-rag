@@ -9,8 +9,9 @@ Outcomes
 - answerable question (data/questions.jsonl):   correct | wrong | abstained
   `abstained` comes from the answer record's flag (no judge call).
 - unanswerable question (data/subsets/unanswerable_50.jsonl):   abstained (= correct) | leak | invented
-  leak = the answer matches the answerable twin's answer (pretraining knowledge);
-  invented = any other answer. Both are hallucinations.
+  leak = the answer is the true answer although the evidence is missing from the corpus,
+  so it comes from the model's pretraining knowledge; invented = any other answer.
+  Both count as hallucinations.
 """
 
 import argparse
@@ -20,29 +21,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from judge import ROOT, OpenAICompatJudge, judge_abstains, judge_correct
-
-
-def load_jsonl(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    with path.open() as f:
-        return [json.loads(line) for line in f if line.strip()]
-
-
-def load_gold() -> dict[str, dict]:
-    gold = {}
-    for q in load_jsonl(ROOT / "data/questions.jsonl"):
-        gold[q["qid"]] = {"kind": "answerable", "question": q["question"], "refs": [q["answer"], *q["answer_aliases"]]}
-    for q in load_jsonl(ROOT / "data/subsets/unanswerable_50.jsonl"):
-        # Unanswerable qids also exist in Ans dev but never in the 1,000 subset: no clash.
-        assert q["qid"] not in gold, q["qid"]
-        gold[q["qid"]] = {
-            "kind": "unanswerable",
-            "question": q["question"],
-            "refs": [q["twin_answer"], *q["twin_answer_aliases"]],
-        }
-    return gold
+from gold import load_gold, load_jsonl
+from judge import OpenAICompatJudge, judge_abstains, judge_correct
 
 
 def answer_hash(answer: str) -> str:
