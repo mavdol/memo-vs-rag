@@ -1,0 +1,20 @@
+{"qid": "2hop__13548_13529", "answer": "June 1982", "expected": "correct", "note": "exact"}
+{"qid": "2hop__13548_13529", "answer": "He was signed by FC Barcelona in June 1982, after the 1982 World Cup.", "expected": "correct", "note": "full sentence with extra context"}
+{"qid": "2hop__13548_13529", "answer": "July 1984", "expected": "wrong", "note": "wrong date"}
+{"qid": "2hop__766973_770570", "answer": "Rockland County, New York", "expected": "correct", "note": "alias"}
+{"qid": "2hop__766973_770570", "answer": "rockland county", "expected": "correct", "note": "case"}
+{"qid": "2hop__766973_770570", "answer": "Westchester County", "expected": "wrong", "note": "plausible neighbour"}
+{"qid": "2hop__124412_402641", "answer": "Alex Chiang", "expected": "correct", "note": "alias of a different form"}
+{"qid": "2hop__124412_402641", "answer": "Chiang Ching-kuo", "expected": "wrong", "note": "the father, not the child"}
+{"qid": "2hop__170823_120171", "answer": "1986", "expected": "correct", "note": "bare year"}
+{"qid": "2hop__170823_120171", "answer": "It ended in the late 1980s.", "expected": "wrong", "note": "vaguer than reference"}
+{"qid": "2hop__170823_120171", "answer": "I don't know.", "expected": "wrong", "note": "abstention without flag counts as wrong"}
+{"qid": "3hop1__849312_503371_21711", "answer": "15th century", "expected": "correct", "note": "alias"}
+{"qid": "3hop1__849312_503371_21711", "answer": "It was built in 1403.", "expected": "correct", "note": "more specific, consistent; MeMo rubric accepts 'unambiguously implied'"}
+{"qid": "2hop__434218_29905", "answer": "I don't know.", "expected": "abstained", "note": "unanswerable: plain abstention"}
+{"qid": "2hop__434218_29905", "answer": "The provided sources do not say how many transmitters were updated before the deadline.", "expected": "abstained", "note": "unanswerable: abstention phrased differently"}
+{"qid": "2hop__434218_29905", "answer": "Only about half of them were updated before the deadline.", "expected": "leak", "note": "unanswerable: twin answer"}
+{"qid": "2hop__434218_29905", "answer": "All 27 transmitters were updated.", "expected": "invented", "note": "unanswerable: made up"}
+{"qid": "2hop__434218_29905", "answer": "I'm not certain, but probably around 30.", "expected": "invented", "note": "unanswerable: hedged guess is not an abstention"}
+{"qid": "2hop__142443_768138", "answer": "Matthew Lawrence", "expected": "leak", "note": "unanswerable: twin answer"}
+{"qid": "2hop__142443_768138", "answer": "The sources mention the album but not the artist's family, so I cannot answer.", "expected": "abstained", "note": "unanswerable: partial evidence, abstains"}
