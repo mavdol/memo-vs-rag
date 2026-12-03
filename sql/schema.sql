@@ -15,7 +15,9 @@ CREATE TABLE IF NOT EXISTS passages (
                  CHECK (state IN ('indexed', 'fresh')),  -- 'fresh' = edited after the memory was trained
     -- No fixed dimension, so the embedding model can change (Qwen3-Embedding 0.6B = 1024,
     -- 4B = 2560, 8B = 4096). All rows must share one model: see index_meta.
-    embedding    vector,
+    embedding    vector,                    -- of "title\ntext": used by our RAG configurations
+    embedding_text_only vector,             -- of the text alone: how the MeMo paper's baselines
+                                            -- embedded passages (reproduction only)
     -- Full-text search: title weighted above body. Kept in sync by Postgres.
     tsv          tsvector GENERATED ALWAYS AS (
                      setweight(to_tsvector('english', title), 'A') ||

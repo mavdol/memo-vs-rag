@@ -33,3 +33,6 @@ __pycache__/
 # Python tooling
 .pytest_cache/
 .deepeval/
+
+# Local model weights (scripts/download_models.sh)
+models/
