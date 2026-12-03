@@ -1,0 +1,15 @@
+{
+  "config": "rag-simple-paper-dedup-k9",
+  "context": "passages numbered [i], text only",
+  "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+  "executive_model": "deepseek-flash",
+  "executive_thinking": "disabled",
+  "index": "paper-dedup",
+  "k": 9,
+  "max_tokens": 512,
+  "method": "simple RAG (MeMo paper baseline)",
+  "query_instruction": "Given a multi-hop question, retrieve Wikipedia passages that help answer it",
+  "subset_size": 1000,
+  "system_prompt": "You are a helpful assistant. Answer the user's question using only the provided context. Output the answer in JSON format with strictly one string field: 'answer'. Do not wrap the JSON in markdown code blocks or backticks.",
+  "temperature": 0.0
+}

@@ -2,13 +2,18 @@
 //!
 //!     cargo run --release -p rag -- index        # build or update the retrieval index
 //!     cargo run --release -p rag -- recall       # recall of supporting paragraphs in the top-k
+//!     cargo run --release -p rag -- simple       # simple RAG as in the MeMo paper → results/<config>/
 //!
 //! Configuration comes from `.env` (see .env.example): DATABASE_URL, EMBEDDING_BASE_URL,
-//! EMBEDDING_MODEL, EMBEDDING_QUERY_INSTRUCTION.
+//! EMBEDDING_MODEL, EMBEDDING_QUERY_INSTRUCTION, EXECUTIVE_* and SUBSET_SIZE, RESULTS_DIR.
 
+mod answers;
+mod chat;
 mod embed;
 mod index;
 mod recall;
+mod retrieve;
+mod simple;
 
 use std::path::PathBuf;
 
@@ -40,6 +45,34 @@ enum Command {
         #[arg(long, value_delimiter = ',', default_value = "2,5,9,20")]
         k: Vec<usize>,
     },
+    /// Simple RAG as in the MeMo paper: top-k dense passages → one executive call.
+    Simple {
+        /// Index to retrieve from (paper = the paper's duplicated index).
+        #[arg(long, value_enum, default_value = "paper")]
+        index: retrieve::Index,
+        /// Passages given to the executive (the paper's baselines: 9).
+        #[arg(long, default_value_t = 9)]
+        k: usize,
+        /// Name of the results folder; default `rag-simple-<index>-k<k>`.
+        #[arg(long)]
+        config: Option<String>,
+        /// Number of the 1,000 questions; default SUBSET_SIZE, else 1000. The 50
+        /// unanswerable questions are always added.
+        #[arg(long)]
+        n: Option<usize>,
+        /// Questions in flight at once.
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+    },
+}
+
+fn subset_size(n: Option<usize>) -> usize {
+    n.unwrap_or_else(|| {
+        std::env::var("SUBSET_SIZE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1000)
+    })
 }
 
 fn env(key: &str) -> Result<String> {
@@ -77,17 +110,51 @@ async fn main() -> Result<()> {
             .await
         }
         Command::Recall { n, k } => {
-            let n = match n {
-                Some(n) => n,
-                None => std::env::var("SUBSET_SIZE")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(1000),
-            };
             let embedder = embed::Embedder::from_env()?;
             let instruction =
                 index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
-            recall::run(&pool, &embedder, &cli.data_dir, n, &k, &instruction).await
+            recall::run(
+                &pool,
+                &embedder,
+                &cli.data_dir,
+                subset_size(n),
+                &k,
+                &instruction,
+            )
+            .await
+        }
+        Command::Simple {
+            index,
+            k,
+            config,
+            n,
+            concurrency,
+        } => {
+            let embedder = embed::Embedder::from_env()?;
+            let instruction =
+                index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
+            let chat = chat::Chat::from_env()?;
+            let n = subset_size(n);
+            let questions = answers::expected(&cli.data_dir, n)?;
+            let config = config.unwrap_or_else(|| format!("rag-simple-{}-k{k}", index.name()));
+            let results_dir =
+                PathBuf::from(std::env::var("RESULTS_DIR").unwrap_or_else(|_| "results".into()));
+            simple::run(
+                &pool,
+                &embedder,
+                &chat,
+                &questions,
+                n,
+                simple::Options {
+                    index,
+                    k,
+                    config: &config,
+                    concurrency,
+                    instruction: &instruction,
+                    results_dir: &results_dir,
+                },
+            )
+            .await
         }
     }
 }

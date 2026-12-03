@@ -65,7 +65,16 @@ class OpenAICompatJudge(DeepEvalBaseLLM):
         model = os.environ.get(f"{prefix}_MODEL")
         if not (base_url and api_key and model):
             raise SystemExit(f"{prefix}_BASE_URL, {prefix}_API_KEY and {prefix}_MODEL must be set in .env")
-        self.model_name = model
+        self.model = model
+        # Optional, for routers that serve one open-weights model from several hosts
+        # (OpenRouter): pin one host, no fallback, so every verdict of a run comes from the
+        # same deployment (hosts differ in quantization).
+        self.provider = os.environ.get(f"{prefix}_PROVIDER") or None
+        self.extra_body = (
+            {"provider": {"order": [self.provider], "allow_fallbacks": False}} if self.provider else None
+        )
+        # Recorded with every verdict: verdicts from different hosts are never mixed.
+        self.model_name = f"{model}@{self.provider}" if self.provider else model
         self.client = AsyncOpenAI(base_url=base_url, api_key=api_key, max_retries=0, timeout=120)
         self.semaphore = asyncio.Semaphore(concurrency)
 
@@ -85,11 +94,12 @@ class OpenAICompatJudge(DeepEvalBaseLLM):
             try:
                 async with self.semaphore:
                     resp = await self.client.chat.completions.create(
-                        model=self.model_name,
+                        model=self.model,
                         messages=[{"role": "user", "content": prompt}],
                         temperature=TEMPERATURE,
                         top_p=TOP_P,
                         max_tokens=MAX_TOKENS,
+                        extra_body=self.extra_body,
                     )
                 content = strip_thoughts(resp.choices[0].message.content or "")
                 if content:

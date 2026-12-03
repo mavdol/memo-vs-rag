@@ -39,3 +39,18 @@ def test_references_use_memo_format():
     assert format_references(["Rockland County", "Rockland County, New York"]) == (
         "Answer 1: Rockland County\nAnswer 2: Rockland County, New York"
     )
+
+
+def test_provider_pinning(monkeypatch):
+    from judge import OpenAICompatJudge
+
+    for k, v in {"X_BASE_URL": "https://openrouter.ai/api/v1", "X_API_KEY": "k", "X_MODEL": "google/gemma-4-31b-it"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("X_PROVIDER", raising=False)
+    plain = OpenAICompatJudge("X")
+    assert plain.get_model_name() == "google/gemma-4-31b-it" and plain.extra_body is None
+
+    monkeypatch.setenv("X_PROVIDER", "Parasail")
+    pinned = OpenAICompatJudge("X")
+    assert pinned.get_model_name() == "google/gemma-4-31b-it@Parasail"
+    assert pinned.extra_body == {"provider": {"order": ["Parasail"], "allow_fallbacks": False}}

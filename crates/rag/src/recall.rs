@@ -21,32 +21,13 @@ use serde::Deserialize;
 use sqlx::PgPool;
 
 use crate::embed::{Embedder, query_text};
+use crate::retrieve::{self, ALL as VARIANTS};
 
 #[derive(Deserialize)]
 struct Question {
     question: String,
     supporting: Vec<String>,
 }
-
-const VARIANTS: [(&str, &str); 4] = [
-    (
-        "paper",
-        "SELECT pi.passage_id FROM paper_index pi JOIN passages p ON p.id = pi.passage_id
-         ORDER BY p.embedding_text_only <=> $1, pi.entry_id LIMIT $2",
-    ),
-    (
-        "paper-dedup",
-        "SELECT id FROM passages WHERE in_memory ORDER BY embedding_text_only <=> $1, id LIMIT $2",
-    ),
-    (
-        "memory",
-        "SELECT id FROM passages WHERE in_memory ORDER BY embedding <=> $1, id LIMIT $2",
-    ),
-    (
-        "full",
-        "SELECT id FROM passages ORDER BY embedding <=> $1, id LIMIT $2",
-    ),
-];
 
 pub async fn run(
     pool: &PgPool,
@@ -82,13 +63,9 @@ pub async fn run(
             for v in vecs {
                 let v = Vector::from(v);
                 let mut per_variant = Vec::with_capacity(VARIANTS.len());
-                for (_, sql) in VARIANTS {
-                    let ids: Vec<(String,)> = sqlx::query_as(sql)
-                        .bind(&v)
-                        .bind(kmax as i64)
-                        .fetch_all(pool)
-                        .await?;
-                    per_variant.push(ids.into_iter().map(|(id,)| id).collect());
+                for index in VARIANTS {
+                    let hits = retrieve::dense(pool, index, &v, kmax).await?;
+                    per_variant.push(hits.into_iter().map(|h| h.id).collect());
                 }
                 out.push(per_variant);
             }
@@ -110,8 +87,8 @@ pub async fn run(
     };
 
     header("recall");
-    for (vi, (name, _)) in VARIANTS.iter().enumerate() {
-        print!("{name:12}");
+    for (vi, index) in VARIANTS.iter().enumerate() {
+        print!("{:12}", index.name());
         for &k in ks {
             let r = mean(
                 questions
@@ -125,8 +102,8 @@ pub async fn run(
     }
 
     header("dup slots");
-    for (vi, (name, _)) in VARIANTS.iter().enumerate() {
-        print!("{name:12}");
+    for (vi, index) in VARIANTS.iter().enumerate() {
+        print!("{:12}", index.name());
         for &k in ks {
             print!(
                 "  {:>8.2}",
