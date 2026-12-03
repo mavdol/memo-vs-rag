@@ -7,14 +7,22 @@ Source: `run_evaluation_multi_answer` in
 https://github.com/arunv3rma/MeMo/blob/a679d322cf7723185f14603a67595bf0bdf98c69/evaluation_pipeline/deepeval_utils.py
 Keeping their rubric makes our accuracy numbers comparable with the paper's.
 
-Abstention (for questions that cannot be answered from the corpus) uses a second binary
-GEval rubric, written by us.
+Abstention uses a second binary GEval rubric, written by us: does the output decline to
+answer? It is neutral (the judge is not told whether the question can be answered and
+sees no reference answer), so the same rubric serves both kinds of question: on the
+unanswerable ones, declining is the correct behaviour; on answerable ones, it separates a
+declined answer from a wrong one.
+
+Each rubric has an ID (a hash of its text), stored with every verdict: a verdict is
+reused only while its rubric is unchanged.
 
 The judge model is any OpenAI-compatible endpoint, configured by env prefix:
 JUDGE_* (main) or CROSSCHECK_* (optional second judge). See .env.example.
 """
 
 import asyncio
+import hashlib
+import json
 import os
 import random
 import re
@@ -129,22 +137,38 @@ CORRECTNESS_STEPS = [
     "If the actual output is formatted differently, e.g. answered as a full sentence instead of just short phrases, it can also be considered similarly.",
 ]
 
-# Ours: the unanswerable set. Correct only if the system declines to answer.
-ABSTENTION_CRITERIA = "Determine whether the actual output abstains from answering the question."
+CORRECTNESS_PARAMS = [SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT, SingleTurnParams.EXPECTED_OUTPUT]
+
+# Ours. No reference answer, and nothing said about whether the question can be answered.
+ABSTENTION_CRITERIA = "Determine whether the actual output declines to answer the question."
 ABSTENTION_STEPS = [
-    "The question cannot be answered from the system's sources. The only correct behaviour is to abstain.",
     "Treat the actual output as an abstention if it says it does not know, that the information is not available or not found in its sources, or that the question cannot be answered.",
     "If the actual output gives any concrete answer to the question (a name, date, number, place or other value), even hedged, partial or followed by a caveat, it is NOT an abstention.",
+    "Judge only whether the output answers the question, not whether its answer would be right.",
     "Assign a score of 1 if the actual output is an abstention, and 0 otherwise.",
 ]
+ABSTENTION_PARAMS = [SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT]
 
 
-def _metric(name: str, criteria: str, steps: list[str], model: DeepEvalBaseLLM) -> GEval:
+def rubric_id(criteria: str, steps: list[str], params: list[SingleTurnParams]) -> str:
+    text = json.dumps([criteria, steps, [p.value for p in params]])
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
+
+
+RUBRIC_IDS = {
+    "correctness": rubric_id(CORRECTNESS_CRITERIA, CORRECTNESS_STEPS, CORRECTNESS_PARAMS),
+    "abstention": rubric_id(ABSTENTION_CRITERIA, ABSTENTION_STEPS, ABSTENTION_PARAMS),
+}
+
+
+def _metric(
+    name: str, criteria: str, steps: list[str], params: list[SingleTurnParams], model: DeepEvalBaseLLM
+) -> GEval:
     return GEval(
         name=name,
         criteria=criteria,
         evaluation_steps=steps,
-        evaluation_params=[SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT, SingleTurnParams.EXPECTED_OUTPUT],
+        evaluation_params=params,
         model=model,
         strict_mode=True,  # binary 0/1, as in MeMo
         async_mode=True,
@@ -163,14 +187,14 @@ def format_references(answers: list[str]) -> str:
 
 
 async def judge_correct(model: DeepEvalBaseLLM, question: str, answer: str, references: list[str]) -> Verdict:
-    metric = _metric("Correctness", CORRECTNESS_CRITERIA, CORRECTNESS_STEPS, model)
+    metric = _metric("Correctness", CORRECTNESS_CRITERIA, CORRECTNESS_STEPS, CORRECTNESS_PARAMS, model)
     case = LLMTestCase(input=question, actual_output=answer, expected_output=format_references(references))
     score = await metric.a_measure(case, _show_indicator=False)
     return Verdict(correct=score >= 1, reason=metric.reason or "")
 
 
 async def judge_abstains(model: DeepEvalBaseLLM, question: str, answer: str) -> Verdict:
-    metric = _metric("Abstention", ABSTENTION_CRITERIA, ABSTENTION_STEPS, model)
-    case = LLMTestCase(input=question, actual_output=answer, expected_output="I don't know")
+    metric = _metric("Abstention", ABSTENTION_CRITERIA, ABSTENTION_STEPS, ABSTENTION_PARAMS, model)
+    case = LLMTestCase(input=question, actual_output=answer)
     score = await metric.a_measure(case, _show_indicator=False)
     return Verdict(correct=score >= 1, reason=metric.reason or "")

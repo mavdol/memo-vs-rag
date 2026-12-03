@@ -94,6 +94,9 @@ enum Command {
         /// Questions in flight at once.
         #[arg(long, default_value_t = 4)]
         concurrency: usize,
+        /// System prompt: standard, or evidence (write the chain of facts first).
+        #[arg(long, value_enum, default_value = "standard")]
+        prompt: tuned::Prompt,
     },
 }
 
@@ -209,6 +212,7 @@ async fn main() -> Result<()> {
             config,
             n,
             concurrency,
+            prompt,
         } => {
             let embedder = embed::Embedder::from_env()?;
             let instruction =
@@ -238,6 +242,7 @@ async fn main() -> Result<()> {
                     k,
                     candidates,
                     max_turns,
+                    prompt,
                     concurrency,
                     instruction: &instruction,
                     results_dir: &results_dir,

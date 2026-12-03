@@ -39,11 +39,54 @@ Reply with one JSON object, in one of these forms:
 
 Answer only if the passages support every step of the reasoning, and cite all the passages you used. If a step is missing and searches remain, search for it. If no searches remain and a step is still missing, abstain."#;
 
+/// Variant: the executive first writes the chain of facts the answer needs, one per hop,
+/// each with the passage that states it, and may answer only if every step has one. Aimed
+/// at the tuned RAG's main error: answering when only part of the evidence was retrieved.
+const EVIDENCE_PROMPT: &str = r#"You answer multi-hop questions using only the numbered Wikipedia passages provided. Do not use any outside knowledge, even if you know the answer.
+
+First write the reasoning chain: one step per hop, each step a fact the answer depends on, with the number of the passage that states it, or null if no passage states it. Then decide.
+
+Reply with one JSON object:
+{"chain": [{"fact": "<one fact>", "passage": <number or null>}, ...], "action": "answer" | "search" | "abstain", "answer": "<if answer: a name, date, number or short phrase, not a sentence>", "sources": [<if answer: the passage numbers of the chain>], "query": "<if search: a query for the first missing fact>", "explanation": "<one or two sentences>"}
+
+Rules:
+- A step counts only if a passage states it explicitly and is about the same entity (same person, place or work, not just the same name). Never fill a step from memory or by guessing.
+- Every step has a passage: answer.
+- A step has no passage and searches remain: search for that step only, naming the entities the earlier steps found.
+- A step has no passage and no searches remain: abstain."#;
+
+/// Which system prompt the executive gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Prompt {
+    /// Answer, search or abstain, citing passages.
+    Standard,
+    /// Same actions, after writing the evidence chain hop by hop.
+    Evidence,
+}
+
+impl Prompt {
+    fn system(self) -> &'static str {
+        match self {
+            Prompt::Standard => SYSTEM_PROMPT,
+            Prompt::Evidence => EVIDENCE_PROMPT,
+        }
+    }
+
+    /// The chain takes output tokens: the evidence variant gets more room.
+    fn max_tokens(self) -> u32 {
+        match self {
+            Prompt::Standard => MAX_TOKENS,
+            Prompt::Evidence => 800,
+        }
+    }
+}
+
 pub struct Options<'a> {
     pub config: &'a str,
     pub k: usize,
     pub candidates: usize,
     pub max_turns: u32,
+    pub prompt: Prompt,
     pub concurrency: usize,
     pub instruction: &'a str,
     pub results_dir: &'a Path,
@@ -61,6 +104,15 @@ struct Decision {
     query: Option<String>,
     #[serde(default)]
     explanation: Option<String>,
+    /// Evidence variant only: the facts the answer needs, each with its passage number.
+    #[serde(default)]
+    chain: Vec<ChainStep>,
+}
+
+#[derive(Deserialize, Default)]
+struct ChainStep {
+    #[serde(default)]
+    passage: Value,
 }
 
 #[derive(Default)]
@@ -181,13 +233,13 @@ async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
         queries.push(query.clone());
 
         let messages = [
-            json!({"role": "system", "content": SYSTEM_PROMPT}),
+            json!({"role": "system", "content": cx.opts.prompt.system()}),
             json!({"role": "user", "content": user_message(&q.question, &passages, &queries, turn, cx.opts.max_turns)}),
         ];
         let start = Instant::now();
         let reply = cx
             .chat
-            .complete_json(&messages, TEMPERATURE, MAX_TOKENS)
+            .complete_json(&messages, TEMPERATURE, cx.opts.prompt.max_tokens())
             .await?;
         t.llm += start.elapsed();
         calls += 1;
@@ -216,8 +268,12 @@ async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
         String::new()
     };
     let abstained = decision.action == "abstain";
+    // Cited sources; if the model leaves `sources` empty, the passages of its chain.
     let sources = if answer.is_empty() {
         vec![]
+    } else if decision.sources.is_empty() {
+        let chain: Vec<Value> = decision.chain.iter().map(|c| c.passage.clone()).collect();
+        cited_ids(&chain, &passages)
     } else {
         cited_ids(&decision.sources, &passages)
     };
@@ -250,7 +306,7 @@ async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
 
 fn settings(cx: &Ctx<'_>, n: usize, reranker_file: &str) -> Value {
     let o = cx.opts;
-    json!({
+    let mut s = json!({
         "config": o.config,
         "method": "tuned RAG: dense → rerank → multi-turn executive with citations and abstention",
         "index": "memory",
@@ -258,10 +314,10 @@ fn settings(cx: &Ctx<'_>, n: usize, reranker_file: &str) -> Value {
         "k_per_turn": o.k,
         "max_turns": o.max_turns,
         "context": "passages numbered [i], title + text, accumulated over turns",
-        "system_prompt": SYSTEM_PROMPT,
+        "system_prompt": o.prompt.system(),
         "response_format": "json_object",
         "temperature": TEMPERATURE,
-        "max_tokens": MAX_TOKENS,
+        "max_tokens": o.prompt.max_tokens(),
         "executive_model": cx.chat.model(),
         "executive_thinking": cx.chat.thinking(),
         "embedding_model": cx.embedder.model(),
@@ -269,7 +325,12 @@ fn settings(cx: &Ctx<'_>, n: usize, reranker_file: &str) -> Value {
         "reranker_model": cx.reranker.model(),
         "reranker_file": reranker_file,
         "subset_size": n,
-    })
+    });
+    // Only recorded for the variant, so runs made before it existed still resume.
+    if o.prompt != Prompt::Standard {
+        s["prompt"] = json!("evidence chain");
+    }
+    s
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -352,5 +413,17 @@ mod tests {
         assert!(m.contains("[1] Ta\ntext a"));
         assert!(m.ends_with("No searches left: answer or abstain. Reply with the JSON object."));
         assert!(user_message("Q?", &ps, &[], 1, 3).contains("Searches left: 2."));
+    }
+
+    #[test]
+    fn evidence_chain_parses_and_backs_up_sources() {
+        let d: Decision = serde_json::from_str(
+            r#"{"chain":[{"fact":"x","passage":2},{"fact":"y","passage":null}],"action":"abstain"}"#,
+        )
+        .unwrap();
+        let ps = [hit("a"), hit("b")];
+        let chain: Vec<Value> = d.chain.iter().map(|c| c.passage.clone()).collect();
+        assert_eq!(cited_ids(&chain, &ps), ["b"]);
+        assert!(EVIDENCE_PROMPT.contains("JSON") && SYSTEM_PROMPT.contains("JSON"));
     }
 }

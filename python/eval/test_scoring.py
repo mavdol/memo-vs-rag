@@ -8,7 +8,7 @@ import pytest
 
 import score
 from gold import expected_qids, select_answers
-from judge import Verdict
+from judge import RUBRIC_IDS, Verdict
 from official import missing_row
 from score import cache_key, complete_rows, score_one, summarise
 
@@ -101,13 +101,48 @@ def test_flag_with_text_on_unanswerable_is_judged_on_the_text(judge):
     assert judge.calls == [("abstention", "I don't know.")]
 
 
-@pytest.mark.parametrize("verdict, outcome", [(True, "correct"), (False, "wrong")])
-def test_flag_with_text_on_answerable_is_judged_on_the_text(judge, verdict, outcome):
+@pytest.mark.parametrize(
+    "verdict, outcome, calls",
+    [(True, "correct", [("correctness", "x")]), (False, "wrong", [("correctness", "x"), ("abstention", "x")])],
+)
+def test_flag_with_text_on_answerable_is_judged_on_the_text(judge, verdict, outcome, calls):
     # Same rule as official.py: the text is scored, the flag is ignored.
     judge.correct = verdict
     v = run({"qid": "a1", "answer": "x", "abstained": True})
     assert (v["outcome"], v["correct"]) == (outcome, verdict)
-    assert judge.calls == [("correctness", "x")]
+    assert judge.calls == calls
+
+
+def test_answerable_declined_in_text_is_abstained_not_wrong(judge):
+    # The paper's baseline prompt has no abstention channel: it declines in the answer text.
+    judge.correct, judge.abstains = False, True
+    v = run({"qid": "a1", "answer": "The context does not say."})
+    assert (v["outcome"], v["correct"]) == ("abstained", False)
+    assert [c for c, _ in judge.calls] == ["correctness", "abstention"]
+
+
+def test_correct_answer_is_never_checked_for_abstention(judge):
+    # Correctness decides first, so accuracy is MeMo's rubric alone.
+    judge.correct, judge.abstains = True, True
+    assert run({"qid": "a1", "answer": "Not sure, but x."})["outcome"] == "correct"
+    assert [c for c, _ in judge.calls] == ["correctness"]
+
+
+def test_known_judgements_are_reused_per_rubric(judge):
+    c_key = f"correctness@{RUBRIC_IDS['correctness']}"
+    a_key = f"abstention@{RUBRIC_IDS['abstention']}"
+    known = {c_key: {"pass": False, "reason": "r1"}, a_key: {"pass": True, "reason": "r2"}}
+    v = asyncio.run(score_one(Model(), {"qid": "a1", "answer": "no idea"}, GOLD["a1"], known))
+    assert (v["outcome"], judge.calls) == ("abstained", [])
+    assert v["judgements"] == known
+
+    # A verdict from an older abstention rubric is not reused; only that call is made again.
+    judge.abstains = False
+    stale = {c_key: known[c_key], "abstention@0ld1d000": {"pass": True, "reason": "old"}}
+    v = asyncio.run(score_one(Model(), {"qid": "a1", "answer": "no idea"}, GOLD["a1"], stale))
+    assert v["outcome"] == "wrong" and judge.calls == [("abstention", "no idea")]
+    assert set(v["judgements"]) == {c_key, a_key}
+    assert "abstention@0ld1d000" in stale  # the caller's dict is left alone
 
 
 @pytest.mark.parametrize("qid", ["a1", "u1"])
@@ -176,3 +211,21 @@ def test_cache_key_covers_the_abstained_flag():
     plain, flagged = {"qid": "u1", "answer": ""}, {"qid": "u1", "answer": "", "abstained": True}
     assert cache_key(plain) != cache_key(flagged)
     assert cache_key(plain) == cache_key({"qid": "u1", "answer": None})
+
+
+def test_cli_rerun_reuses_every_judge_call(judge, monkeypatch, tmp_path, capsys):
+    answers = tmp_path / "answers.jsonl"
+    rows = [{"qid": "a1", "answer": "x"}, {"qid": "a2", "answer": "I don't know"}, {"qid": "u1", "answer": "w"}]
+    answers.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    monkeypatch.setattr(score, "load_gold", lambda: GOLD)
+    monkeypatch.setattr(score, "OpenAICompatJudge", lambda *a, **k: Model())
+    monkeypatch.setattr("sys.argv", ["score.py", str(answers), "--subset-size", "2"])
+
+    for _ in range(2):
+        with pytest.raises(SystemExit):
+            asyncio.run(score.main())
+    out = capsys.readouterr().out
+    # First run: correctness + abstention for a1 and a2, abstention + correctness for u1.
+    assert "6 judge calls made" in out and "0 judge calls made" in out
+    assert len(judge.calls) == 6
+    assert len((tmp_path / "judge.jsonl").read_text().splitlines()) == 3
