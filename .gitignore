@@ -36,3 +36,6 @@ __pycache__/
 
 # Local model weights (scripts/download_models.sh)
 models/
+
+# Throwaway test runs (real runs in results/ are versioned)
+results/scratch-*/
