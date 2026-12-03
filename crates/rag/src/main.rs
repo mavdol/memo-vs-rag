@@ -3,17 +3,21 @@
 //!     cargo run --release -p rag -- index        # build or update the retrieval index
 //!     cargo run --release -p rag -- recall       # recall of supporting paragraphs in the top-k
 //!     cargo run --release -p rag -- simple       # simple RAG as in the MeMo paper → results/<config>/
+//!     cargo run --release -p rag -- tuned        # tuned RAG (rerank, multi-turn, citations) → results/<config>/
 //!
 //! Configuration comes from `.env` (see .env.example): DATABASE_URL, EMBEDDING_BASE_URL,
-//! EMBEDDING_MODEL, EMBEDDING_QUERY_INSTRUCTION, EXECUTIVE_* and SUBSET_SIZE, RESULTS_DIR.
+//! EMBEDDING_MODEL, EMBEDDING_QUERY_INSTRUCTION, RERANKER_*, EXECUTIVE_* and SUBSET_SIZE,
+//! RESULTS_DIR.
 
 mod answers;
 mod chat;
 mod embed;
 mod index;
 mod recall;
+mod rerank;
 mod retrieve;
 mod simple;
+mod tuned;
 
 use std::path::PathBuf;
 
@@ -44,6 +48,12 @@ enum Command {
         n: Option<usize>,
         #[arg(long, value_delimiter = ',', default_value = "2,5,9,20")]
         k: Vec<usize>,
+        /// Retrieval variants to compare (see `recall.rs`).
+        #[arg(long, value_delimiter = ',', default_value = recall::DEFAULT_VARIANTS)]
+        variants: Vec<String>,
+        /// Hybrid candidates given to the reranker.
+        #[arg(long, default_value_t = 50)]
+        candidates: usize,
     },
     /// Simple RAG as in the MeMo paper: top-k dense passages → one executive call.
     Simple {
@@ -58,6 +68,27 @@ enum Command {
         config: Option<String>,
         /// Number of the 1,000 questions; default SUBSET_SIZE, else 1000. The 50
         /// unanswerable questions are always added.
+        #[arg(long)]
+        n: Option<usize>,
+        /// Questions in flight at once.
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+    },
+    /// Tuned RAG: dense → rerank → multi-turn executive that cites passages and may abstain.
+    Tuned {
+        /// New passages added to the context per turn.
+        #[arg(long, default_value_t = 9)]
+        k: usize,
+        /// Dense candidates reranked per turn.
+        #[arg(long, default_value_t = 20)]
+        candidates: usize,
+        /// Retrieval turns; default EXECUTIVE_MAX_TURNS, else 3.
+        #[arg(long)]
+        max_turns: Option<u32>,
+        /// Name of the results folder.
+        #[arg(long, default_value = "rag-tuned")]
+        config: String,
+        /// Number of the 1,000 questions; default SUBSET_SIZE, else 1000.
         #[arg(long)]
         n: Option<usize>,
         /// Questions in flight at once.
@@ -109,17 +140,32 @@ async fn main() -> Result<()> {
             )
             .await
         }
-        Command::Recall { n, k } => {
+        Command::Recall {
+            n,
+            k,
+            variants,
+            candidates,
+        } => {
             let embedder = embed::Embedder::from_env()?;
             let instruction =
                 index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
+            let reranker = if variants.iter().any(|v| v.ends_with("-rerank")) {
+                Some(rerank::Reranker::from_env()?)
+            } else {
+                None
+            };
             recall::run(
                 &pool,
                 &embedder,
+                reranker.as_ref(),
                 &cli.data_dir,
-                subset_size(n),
-                &k,
-                &instruction,
+                recall::Options {
+                    n: subset_size(n),
+                    ks: &k,
+                    variants: &variants,
+                    candidates,
+                    instruction: &instruction,
+                },
             )
             .await
         }
@@ -149,6 +195,49 @@ async fn main() -> Result<()> {
                     index,
                     k,
                     config: &config,
+                    concurrency,
+                    instruction: &instruction,
+                    results_dir: &results_dir,
+                },
+            )
+            .await
+        }
+        Command::Tuned {
+            k,
+            candidates,
+            max_turns,
+            config,
+            n,
+            concurrency,
+        } => {
+            let embedder = embed::Embedder::from_env()?;
+            let instruction =
+                index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
+            let reranker = rerank::Reranker::from_env()?;
+            let chat = chat::Chat::from_env()?;
+            let max_turns = max_turns
+                .or_else(|| {
+                    std::env::var("EXECUTIVE_MAX_TURNS")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                })
+                .unwrap_or(3);
+            let n = subset_size(n);
+            let questions = answers::expected(&cli.data_dir, n)?;
+            let results_dir =
+                PathBuf::from(std::env::var("RESULTS_DIR").unwrap_or_else(|_| "results".into()));
+            tuned::run(
+                &pool,
+                &embedder,
+                &reranker,
+                &chat,
+                &questions,
+                n,
+                tuned::Options {
+                    config: &config,
+                    k,
+                    candidates,
+                    max_turns,
                     concurrency,
                     instruction: &instruction,
                     results_dir: &results_dir,

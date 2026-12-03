@@ -1,11 +1,16 @@
 //! Retrieval check: recall of the gold supporting paragraphs in the top-k, before any LLM.
 //!
-//! For each question, dense retrieval under four index variants:
+//! Variants (`--variants`):
 //! - `paper`: the MeMo paper's baseline index: memory corpus with its duplicates
 //!   (one entry per question position), passages embedded as text only;
 //! - `paper-dedup`: same embeddings, each paragraph once;
-//! - `memory`: our main index: memory corpus, "title\ntext" embeddings;
-//! - `full`: all 11,655 paragraphs, "title\ntext" embeddings.
+//! - `memory`: our main index: memory corpus, "title\ntext" embeddings (dense only);
+//! - `full`: all 11,655 paragraphs, "title\ntext" embeddings (dense only);
+//! - `memory-fts`: full-text search only, memory corpus;
+//! - `memory-hybrid` / `full-hybrid`: dense + full-text fused by reciprocal rank fusion;
+//! - `memory-rerank` / `full-rerank`: the hybrid top `--candidates`, reordered by the
+//!   reranker (slow: ~2.3 s per question for 50 candidates);
+//! - `memory-dense-rerank` / `full-dense-rerank`: the dense top `--candidates`, reordered.
 //!
 //! recall@k = share of a question's supporting paragraphs found in its top-k, averaged over
 //! questions. `dup slots@k` = how many of the k results repeat a paragraph already ranked
@@ -14,14 +19,15 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use futures::{StreamExt, TryStreamExt};
 use pgvector::Vector;
 use serde::Deserialize;
 use sqlx::PgPool;
 
 use crate::embed::{Embedder, query_text};
-use crate::retrieve::{self, ALL as VARIANTS};
+use crate::rerank::Reranker;
+use crate::retrieve::{self, Index};
 
 #[derive(Deserialize)]
 struct Question {
@@ -29,57 +35,220 @@ struct Question {
     supporting: Vec<String>,
 }
 
+pub const DEFAULT_VARIANTS: &str =
+    "paper,paper-dedup,memory,full,memory-fts,memory-hybrid,memory-rerank";
+
+#[derive(Clone, Copy)]
+enum Method {
+    Dense,
+    FullText,
+    Hybrid,
+    Rerank,
+    DenseRerank,
+}
+
+#[derive(Clone, Copy)]
+struct Variant {
+    name: &'static str,
+    index: Index,
+    method: Method,
+}
+
+const VARIANTS: [Variant; 12] = [
+    Variant {
+        name: "paper",
+        index: Index::Paper,
+        method: Method::Dense,
+    },
+    Variant {
+        name: "paper-dedup",
+        index: Index::PaperDedup,
+        method: Method::Dense,
+    },
+    Variant {
+        name: "memory",
+        index: Index::Memory,
+        method: Method::Dense,
+    },
+    Variant {
+        name: "full",
+        index: Index::Full,
+        method: Method::Dense,
+    },
+    Variant {
+        name: "memory-fts",
+        index: Index::Memory,
+        method: Method::FullText,
+    },
+    Variant {
+        name: "full-fts",
+        index: Index::Full,
+        method: Method::FullText,
+    },
+    Variant {
+        name: "memory-hybrid",
+        index: Index::Memory,
+        method: Method::Hybrid,
+    },
+    Variant {
+        name: "full-hybrid",
+        index: Index::Full,
+        method: Method::Hybrid,
+    },
+    Variant {
+        name: "memory-rerank",
+        index: Index::Memory,
+        method: Method::Rerank,
+    },
+    Variant {
+        name: "full-rerank",
+        index: Index::Full,
+        method: Method::Rerank,
+    },
+    Variant {
+        name: "memory-dense-rerank",
+        index: Index::Memory,
+        method: Method::DenseRerank,
+    },
+    Variant {
+        name: "full-dense-rerank",
+        index: Index::Full,
+        method: Method::DenseRerank,
+    },
+];
+
+pub struct Options<'a> {
+    pub n: usize,
+    pub ks: &'a [usize],
+    pub variants: &'a [String],
+    /// Hybrid candidates passed to the reranker; also each retriever's pool for fusion.
+    pub candidates: usize,
+    pub instruction: &'a str,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ranked_ids(
+    pool: &PgPool,
+    reranker: Option<&Reranker>,
+    v: Variant,
+    vector: &Vector,
+    question: &str,
+    candidates: usize,
+    kmax: usize,
+) -> Result<Vec<String>> {
+    let hits = match v.method {
+        Method::Dense => retrieve::dense(pool, v.index, vector, kmax).await?,
+        Method::FullText => retrieve::fulltext(pool, v.index, question, kmax).await?,
+        Method::Hybrid => {
+            retrieve::hybrid(pool, v.index, vector, question, candidates, kmax).await?
+        }
+        Method::Rerank | Method::DenseRerank => {
+            let pool_hits = if matches!(v.method, Method::Rerank) {
+                retrieve::hybrid(pool, v.index, vector, question, candidates, candidates).await?
+            } else {
+                retrieve::dense(pool, v.index, vector, candidates).await?
+            };
+            let reranker = reranker.context("reranker needed")?;
+            reranker
+                .rerank(question, pool_hits)
+                .await?
+                .into_iter()
+                .take(kmax)
+                .map(|(h, _)| h)
+                .collect()
+        }
+    };
+    Ok(hits.into_iter().map(|h| h.id).collect())
+}
+
 pub async fn run(
     pool: &PgPool,
     embedder: &Embedder,
+    reranker: Option<&Reranker>,
     data_dir: &Path,
-    n: usize,
-    ks: &[usize],
-    instruction: &str,
+    opts: Options<'_>,
 ) -> Result<()> {
+    let chosen: Vec<Variant> = opts
+        .variants
+        .iter()
+        .map(|name| {
+            VARIANTS
+                .iter()
+                .find(|v| v.name == name)
+                .copied()
+                .with_context(|| {
+                    format!(
+                        "unknown variant {name:?}; known: {}",
+                        VARIANTS.map(|v| v.name).join(", ")
+                    )
+                })
+        })
+        .collect::<Result<_>>()?;
+    if chosen
+        .iter()
+        .any(|v| matches!(v.method, Method::Rerank | Method::DenseRerank))
+        && reranker.is_none()
+    {
+        bail!("rerank variants need the reranker (RERANKER_BASE_URL)");
+    }
+
     let raw = std::fs::read_to_string(data_dir.join("questions.jsonl"))
         .context("read questions.jsonl")?;
     let questions: Vec<Question> = raw
         .lines()
-        .take(n)
+        .take(opts.n)
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
+    let ks = opts.ks;
     let kmax = *ks.iter().max().unwrap_or(&9);
+    let served = match reranker {
+        Some(r) => {
+            let (file, _) = r.server_info().await?;
+            format!(
+                ", reranker {} ({file}) on {} hybrid candidates",
+                r.model(),
+                opts.candidates
+            )
+        }
+        None => String::new(),
+    };
     println!(
-        "{} questions, dense retrieval with {}",
+        "{} questions, embedder {}{served}",
         questions.len(),
         embedder.model()
     );
 
     // per question, per variant: ranked passage ids (top kmax)
+    let chosen_ref = &chosen;
     let ranked: Vec<Vec<Vec<String>>> =
-        futures::stream::iter(questions.chunks(16).map(|chunk| async move {
-            let inputs: Vec<String> = chunk
-                .iter()
-                .map(|q| query_text(instruction, &q.question))
-                .collect();
-            let vecs = embedder.embed(&inputs).await?;
-            let mut out = Vec::with_capacity(chunk.len());
-            for v in vecs {
-                let v = Vector::from(v);
-                let mut per_variant = Vec::with_capacity(VARIANTS.len());
-                for index in VARIANTS {
-                    let hits = retrieve::dense(pool, index, &v, kmax).await?;
-                    per_variant.push(hits.into_iter().map(|h| h.id).collect());
-                }
-                out.push(per_variant);
+        futures::stream::iter(questions.iter().map(|q| async move {
+            let v = embedder
+                .embed(&[query_text(opts.instruction, &q.question)])
+                .await?;
+            let v = Vector::from(v.into_iter().next().context("no embedding")?);
+            let mut per_variant = Vec::with_capacity(chosen_ref.len());
+            for &variant in chosen_ref {
+                per_variant.push(
+                    ranked_ids(
+                        pool,
+                        reranker,
+                        variant,
+                        &v,
+                        &q.question,
+                        opts.candidates,
+                        kmax,
+                    )
+                    .await?,
+                );
             }
-            Ok::<_, anyhow::Error>(out)
+            Ok::<_, anyhow::Error>(per_variant)
         }))
         .buffered(4)
-        .try_collect::<Vec<_>>()
-        .await?
-        .into_iter()
-        .flatten()
-        .collect();
+        .try_collect()
+        .await?;
 
     let header = |what: &str| {
-        print!("\n{what:12}");
+        print!("\n{what:14}");
         for k in ks {
             print!("  @{k:<7}");
         }
@@ -87,8 +256,8 @@ pub async fn run(
     };
 
     header("recall");
-    for (vi, index) in VARIANTS.iter().enumerate() {
-        print!("{:12}", index.name());
+    for (vi, variant) in chosen.iter().enumerate() {
+        print!("{:14}", variant.name);
         for &k in ks {
             let r = mean(
                 questions
@@ -102,8 +271,8 @@ pub async fn run(
     }
 
     header("dup slots");
-    for (vi, index) in VARIANTS.iter().enumerate() {
-        print!("{:12}", index.name());
+    for (vi, variant) in chosen.iter().enumerate() {
+        print!("{:14}", variant.name);
         for &k in ks {
             print!(
                 "  {:>8.2}",

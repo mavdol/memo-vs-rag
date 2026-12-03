@@ -10,13 +10,12 @@
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result, ensure};
-use futures::StreamExt;
+use anyhow::{Context, Result};
 use pgvector::Vector;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::answers::{AnswerFile, Latency, Question, Record};
+use crate::answers::{AnswerFile, Latency, Question, Record, answer_all};
 use crate::chat::Chat;
 use crate::embed::{Embedder, query_text};
 use crate::retrieve::{self, Index};
@@ -124,12 +123,14 @@ async fn answer_one(
             retrieve: Some(t_retrieve.as_millis() as u64),
             llm: Some(t_llm.as_millis() as u64),
             total: t0.elapsed().as_millis() as u64,
+            ..Default::default()
         },
         llm_calls: 1,
         input_tokens: reply.input_tokens,
         output_tokens: reply.output_tokens,
         retrieved: Some(hits.into_iter().map(|h| h.id).collect()),
         raw_output: reply.content,
+        ..Default::default()
     })
 }
 
@@ -175,67 +176,23 @@ pub async fn run(
     n: usize,
     opts: Options<'_>,
 ) -> Result<()> {
-    let mut file = AnswerFile::open(opts.results_dir, opts.config)?;
-    let settings_path = file.path().with_file_name("settings.json");
-    let wanted = settings(&opts, chat, embedder, n);
-    if settings_path.exists() {
-        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&settings_path)?)?;
-        ensure!(
-            stored == wanted,
-            "{} exists with different settings; use another --config or delete the folder.\nstored: {stored}\nnow:    {wanted}",
-            settings_path.display()
-        );
-    } else {
-        std::fs::write(
-            &settings_path,
-            serde_json::to_string_pretty(&wanted)? + "\n",
-        )?;
-    }
-
-    let todo: Vec<&Question> = questions.iter().filter(|q| !file.is_done(&q.qid)).collect();
-    println!(
-        "{}: {} questions, {} already answered, {} to do ({} index, k = {}, {})",
+    let mut file = AnswerFile::open_run(
+        opts.results_dir,
         opts.config,
-        questions.len(),
-        questions.len() - todo.len(),
-        todo.len(),
+        &settings(&opts, chat, embedder, n),
+    )?;
+    println!(
+        "{} ({} index, k = {}, {})",
+        opts.config,
         opts.index.name(),
         opts.k,
         chat.model()
     );
-
     warm_up(pool, embedder, &opts).await?;
-
-    let total = todo.len();
-    let (mut done, mut failed) = (0usize, Vec::new());
-    let mut stream = futures::stream::iter(todo.into_iter().map(|q| {
-        let opts = &opts;
-        async move { (q, answer_one(pool, embedder, chat, q, opts).await) }
-    }))
-    .buffer_unordered(opts.concurrency);
-
-    while let Some((q, result)) = stream.next().await {
-        match result {
-            Ok(rec) => {
-                file.write(&rec)?;
-                done += 1;
-                if done % 50 == 0 || done == total {
-                    println!("  {done}/{total}");
-                }
-            }
-            Err(e) => {
-                eprintln!("  ! {}: {e:#}", q.qid);
-                failed.push(q.qid.clone());
-            }
-        }
-    }
-    println!("written: {}", file.path().display());
-    ensure!(
-        failed.is_empty(),
-        "{} questions failed; re-run to retry them",
-        failed.len()
-    );
-    Ok(())
+    answer_all(&mut file, questions, opts.concurrency, |q| {
+        answer_one(pool, embedder, chat, q, &opts)
+    })
+    .await
 }
 
 #[cfg(test)]

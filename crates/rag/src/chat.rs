@@ -86,6 +86,27 @@ impl Chat {
         temperature: f64,
         max_tokens: u32,
     ) -> Result<Reply> {
+        self.request(messages, temperature, max_tokens, false).await
+    }
+
+    /// Same, constrained to return a JSON object (OpenAI-style `response_format`; the
+    /// prompt must mention JSON).
+    pub async fn complete_json(
+        &self,
+        messages: &[Value],
+        temperature: f64,
+        max_tokens: u32,
+    ) -> Result<Reply> {
+        self.request(messages, temperature, max_tokens, true).await
+    }
+
+    async fn request(
+        &self,
+        messages: &[Value],
+        temperature: f64,
+        max_tokens: u32,
+        json_mode: bool,
+    ) -> Result<Reply> {
         let mut body = json!({
             "model": self.model,
             "messages": messages,
@@ -97,6 +118,9 @@ impl Chat {
         // answer is written.
         if let Some(t) = &self.thinking {
             body["thinking"] = json!({"type": t});
+        }
+        if json_mode {
+            body["response_format"] = json!({"type": "json_object"});
         }
         let mut last_err = String::new();
         for attempt in 0..MAX_ATTEMPTS {

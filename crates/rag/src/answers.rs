@@ -11,7 +11,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use std::future::Future;
+
+use anyhow::{Context, Result, ensure};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -44,11 +47,13 @@ pub struct Latency {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retrieve: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerank: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub llm: Option<u64>,
     pub total: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub struct Record {
     pub qid: String,
     pub config: String,
@@ -60,6 +65,19 @@ pub struct Record {
     pub llm_calls: u32,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Longer text accompanying the answer (reasoning, why it abstained); never scored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
+    /// Passage IDs the system cites for its answer (scored by support F1). Absent for
+    /// configurations that never cite, so they are not averaged in as 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<String>>,
+    /// Search queries issued, in order (multi-turn retrieval).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queries: Option<Vec<String>>,
+    /// Retrieval turns used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u32>,
     /// Retrieved passage IDs in rank order (diagnostics; not the cited sources).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retrieved: Option<Vec<String>>,
@@ -112,4 +130,76 @@ impl AnswerFile {
         self.out.flush()?;
         Ok(())
     }
+}
+
+impl AnswerFile {
+    /// Opens the answers file of a run and pins its settings: `settings.json` is written
+    /// next to the answers on the first run; resuming with different settings is refused,
+    /// so one answers file never mixes two setups.
+    pub fn open_run(results_dir: &Path, config: &str, settings: &Value) -> Result<Self> {
+        let file = Self::open(results_dir, config)?;
+        let path = file.path().with_file_name("settings.json");
+        if path.exists() {
+            let stored: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+            ensure!(
+                &stored == settings,
+                "{} exists with different settings; use another --config or delete the folder.\nstored: {stored}\nnow:    {settings}",
+                path.display()
+            );
+        } else {
+            fs::write(&path, serde_json::to_string_pretty(settings)? + "\n")?;
+        }
+        Ok(file)
+    }
+}
+
+/// Answers every question not yet in the file, `concurrency` at a time, appending each
+/// record as soon as it is ready. A failed question is reported and skipped (re-run to
+/// retry it); the run then ends with an error.
+pub async fn answer_all<'q, F, Fut>(
+    file: &mut AnswerFile,
+    questions: &'q [Question],
+    concurrency: usize,
+    answer: F,
+) -> Result<()>
+where
+    F: Fn(&'q Question) -> Fut,
+    Fut: Future<Output = Result<Record>>,
+{
+    let todo: Vec<&Question> = questions.iter().filter(|q| !file.is_done(&q.qid)).collect();
+    println!(
+        "{} questions, {} already answered, {} to do",
+        questions.len(),
+        questions.len() - todo.len(),
+        todo.len()
+    );
+    let total = todo.len();
+    let (mut done, mut failed) = (0usize, Vec::new());
+    let mut stream = futures::stream::iter(todo.into_iter().map(|q| {
+        let fut = answer(q);
+        async move { (q, fut.await) }
+    }))
+    .buffer_unordered(concurrency);
+    while let Some((q, result)) = stream.next().await {
+        match result {
+            Ok(rec) => {
+                file.write(&rec)?;
+                done += 1;
+                if done % 50 == 0 || done == total {
+                    println!("  {done}/{total}");
+                }
+            }
+            Err(e) => {
+                eprintln!("  ! {}: {e:#}", q.qid);
+                failed.push(q.qid.clone());
+            }
+        }
+    }
+    println!("written: {}", file.path().display());
+    ensure!(
+        failed.is_empty(),
+        "{} questions failed; re-run to retry them",
+        failed.len()
+    );
+    Ok(())
 }
