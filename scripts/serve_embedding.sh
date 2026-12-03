@@ -8,10 +8,13 @@
 # hold a whole input. The server L2-normalises the output.
 #
 # Sizing (Mac with 8 GB): the longest passage is 459 tokens (title + text), 132 on average.
-# 16 slots share one 8,192-token cache (--kv-unified); a 2,048-token micro-batch holds any
-# single input. Qwen's example uses -ub 8192, which only makes the compute buffer larger.
+# The attention (KV) cache is reserved up front: ~112 KB per token of context for this
+# model, so -c sets the memory: 8,192 → ~940 MB, 2,048 → ~230 MB (server footprint ~300 MB;
+# the weights are memory-mapped from the GGUF file and not counted). 4 slots share the
+# 2,048 tokens (--kv-unified): enough for 4 of the longest passages at once.
 # Speed is compute-bound, not set by these flags: ~2,300 tokens/s on an M2 (≈ 9 passages/s
-# for the two formats of the index; one question ≈ 10 ms).
+# for the two formats of the index; one question ≈ 10 ms); 16 slots were no faster.
+# Qwen's example uses -ub 8192, which only makes the compute buffer larger here.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,6 +27,6 @@ exec llama-server \
   -m "$MODEL" \
   --alias Qwen/Qwen3-Embedding-0.6B \
   --embedding --pooling last \
-  -c 8192 -np 16 --kv-unified -b 2048 -ub 2048 \
+  -c 2048 -np 4 --kv-unified -b 2048 -ub 2048 \
   -ngl 99 \
   --host 127.0.0.1 --port "$PORT"
