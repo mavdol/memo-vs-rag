@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS passages (
                  ) STORED
 );
 
+-- Columns added after the first version of this table: upgrade older databases in place.
+ALTER TABLE passages ADD COLUMN IF NOT EXISTS embedding_text_only vector;
+
 CREATE INDEX IF NOT EXISTS passages_tsv_idx ON passages USING gin (tsv);
 CREATE INDEX IF NOT EXISTS passages_in_memory_idx ON passages (in_memory);
 -- No ANN index on `embedding`: at ~12k rows, exact search is fast and has no recall loss.

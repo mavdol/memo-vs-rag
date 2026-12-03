@@ -287,3 +287,50 @@ async fn verify(pool: &PgPool, n_corpus: usize, n_paper: usize) -> Result<()> {
     );
     Ok(())
 }
+
+/// Before querying: the index must exist and queries must match how it was built (same
+/// embedding model on the server, same query instruction). Returns the instruction.
+///
+/// A different model would compare question and passage vectors from two embedding spaces:
+/// retrieval would silently return noise. A different instruction would make the recorded
+/// provenance wrong. Changing the instruction only needs `rag index` (no re-embedding).
+pub async fn query_setup(pool: &PgPool, embedder: &Embedder, instruction: &str) -> Result<String> {
+    let meta: BTreeMap<String, String> = sqlx::query("SELECT key, value FROM index_meta")
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| (r.get("key"), r.get("value")))
+        .collect();
+    let stored = |k: &str| meta.get(k).map(String::as_str).unwrap_or("");
+    ensure!(
+        !meta.is_empty(),
+        "the index is empty: run `rag index` first"
+    );
+
+    let (server_model, _) = embedder.server_info().await?;
+    let checks = [
+        ("EMBEDDING_MODEL", "embedding_model", embedder.model()),
+        (
+            "served GGUF",
+            "embedding_server_model",
+            server_model.as_str(),
+        ),
+        (
+            "EMBEDDING_QUERY_INSTRUCTION",
+            "query_instruction",
+            instruction,
+        ),
+    ];
+    let diffs: Vec<String> = checks
+        .iter()
+        .filter(|(_, key, now)| stored(key) != *now)
+        .map(|(what, key, now)| format!("{what}: index built with {:?}, now {now:?}", stored(key)))
+        .collect();
+    if !diffs.is_empty() {
+        bail!(
+            "queries don't match the index:\n  {}\nRe-run `rag index` (add --reembed if the model changed).",
+            diffs.join("\n  ")
+        );
+    }
+    Ok(instruction.to_owned())
+}

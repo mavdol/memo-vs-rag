@@ -85,15 +85,9 @@ async fn main() -> Result<()> {
                     .unwrap_or(1000),
             };
             let embedder = embed::Embedder::from_env()?;
-            recall::run(
-                &pool,
-                &embedder,
-                &cli.data_dir,
-                n,
-                &k,
-                &env("EMBEDDING_QUERY_INSTRUCTION")?,
-            )
-            .await
+            let instruction =
+                index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
+            recall::run(&pool, &embedder, &cli.data_dir, n, &k, &instruction).await
         }
     }
 }
