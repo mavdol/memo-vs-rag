@@ -16,8 +16,14 @@ on real corpus passages and questions:
 
 Passages are embedded in both formats used by the index ("title\\ntext" and text only);
 questions get the instruction prefix that Qwen3-Embedding expects on queries only.
+
+Memory safety (8 GB Macs): the reference model runs on the CPU, never on the GPU (MPS).
+GPU memory is wired (cannot be swapped); PyTorch on MPS next to a llama.cpp server once
+froze an 8 GB Mac until the hardware watchdog rebooted it. Reference vectors are cached in
+models/fidelity/, so re-running the check does not load PyTorch again.
 """
 
+import hashlib
 import json
 import os
 import random
@@ -55,6 +61,23 @@ def served(texts: list[str]) -> np.ndarray:
     return v / np.linalg.norm(v, axis=1, keepdims=True)
 
 
+def reference(texts: dict[str, list[str]]) -> dict[str, np.ndarray]:
+    """Vectors from the original model on the CPU, cached by inputs + model revision."""
+    key = hashlib.sha256(json.dumps([REFERENCE_REVISION, texts], sort_keys=True).encode()).hexdigest()[:16]
+    cache = ROOT / "models" / "fidelity" / f"embedding-{key}.npz"
+    if cache.exists():
+        return dict(np.load(cache))
+    model = SentenceTransformer(REFERENCE, revision=REFERENCE_REVISION, device="cpu")
+    out = {}
+    for name, items in texts.items():
+        v = model.encode(items, batch_size=8).astype(np.float64)
+        out[name] = v / np.linalg.norm(v, axis=1, keepdims=True)
+    del model
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(cache, **out)
+    return out
+
+
 def load_sample():
     corpus = {p["id"]: p for p in map(json.loads, (ROOT / "data/corpus.jsonl").open())}
     questions = [json.loads(line) for line in (ROOT / "data/questions.jsonl").open()]
@@ -74,14 +97,13 @@ def main() -> int:
         "text only": [p["text"] for p in passages],
     }
     print(f"{len(qs)} questions, {len(passages)} passages; server {SERVER}")
-    ref_model = SentenceTransformer(REFERENCE, revision=REFERENCE_REVISION)
+    ref = reference(texts)  # first: no server needed
 
     ok = True
     vecs = {}
     for name, items in texts.items():
         a = served(items)
-        b = ref_model.encode(items, batch_size=8).astype(np.float64)
-        b /= np.linalg.norm(b, axis=1, keepdims=True)
+        b = ref[name]
         cos = (a * b).sum(axis=1)
         vecs[name] = (a, b)
         good = cos.min() >= 0.99
