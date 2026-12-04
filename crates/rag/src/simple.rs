@@ -88,7 +88,7 @@ pub fn parse_answer(output: &str) -> String {
     }
 }
 
-async fn answer_one(
+pub(crate) async fn answer_one(
     pool: &PgPool,
     embedder: &Embedder,
     chat: &Chat,
@@ -150,7 +150,7 @@ async fn warm_up(pool: &PgPool, embedder: &Embedder, opts: &Options<'_>) -> Resu
 
 /// Settings that define the run; stored next to the answers. Resuming with different
 /// settings is refused, so one answers file never mixes two setups.
-fn settings(opts: &Options<'_>, chat: &Chat, embedder: &Embedder, n: usize) -> Value {
+pub(crate) fn settings(opts: &Options<'_>, chat: &Chat, embedder: &Embedder, n: usize) -> Value {
     json!({
         "config": opts.config,
         "method": "simple RAG (MeMo paper baseline)",

@@ -4,6 +4,7 @@
 //!     cargo run --release -p rag -- recall       # recall of supporting paragraphs in the top-k
 //!     cargo run --release -p rag -- simple       # simple RAG as in the MeMo paper → results/<config>/
 //!     cargo run --release -p rag -- tuned        # tuned RAG (rerank, multi-turn, citations) → results/<config>/
+//!     cargo run --release -p rag -- latency results/<config>…   # latency, one question at a time
 //!
 //! Configuration comes from `.env` (see .env.example): DATABASE_URL, EMBEDDING_BASE_URL,
 //! EMBEDDING_MODEL, EMBEDDING_QUERY_INSTRUCTION, RERANKER_*, EXECUTIVE_* and SUBSET_SIZE,
@@ -13,6 +14,7 @@ mod answers;
 mod chat;
 mod embed;
 mod index;
+mod latency;
 mod recall;
 mod rerank;
 mod retrieve;
@@ -100,6 +102,22 @@ enum Command {
         /// Corpus searched: memory (the paper's benchmark corpus) or full (all 11,655 paragraphs).
         #[arg(long, value_enum, default_value = "memory")]
         index: retrieve::Index,
+    },
+    /// Latency: configurations answer a sample of questions one at a time, interleaved
+    /// (see latency.rs). Each is rebuilt from its accuracy run's settings.json.
+    Latency {
+        /// Results folders of the configurations to time.
+        #[arg(required = true)]
+        folders: Vec<PathBuf>,
+        /// Questions in the sample.
+        #[arg(long, default_value_t = 100)]
+        n: usize,
+        /// Take every n-th of the 1,000 questions.
+        #[arg(long, default_value_t = 10)]
+        every: usize,
+        /// Output folder for this session; must not exist yet.
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -258,6 +276,37 @@ async fn main() -> Result<()> {
                     concurrency,
                     instruction: &instruction,
                     results_dir: &results_dir,
+                },
+            )
+            .await
+        }
+        Command::Latency {
+            folders,
+            n,
+            every,
+            out,
+        } => {
+            let embedder = embed::Embedder::from_env()?;
+            let instruction =
+                index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
+            let reranker = rerank::Reranker::from_env()?;
+            let (reranker_file, _) = reranker.server_info().await?;
+            let chat = chat::Chat::from_env()?;
+            latency::run(
+                &latency::Env {
+                    pool: &pool,
+                    embedder: &embedder,
+                    reranker: &reranker,
+                    chat: &chat,
+                    instruction: &instruction,
+                    reranker_file: &reranker_file,
+                },
+                &cli.data_dir,
+                latency::Options {
+                    folders: &folders,
+                    n,
+                    every,
+                    out: &out,
                 },
             )
             .await

@@ -179,12 +179,12 @@ fn answer_text(v: &Option<Value>) -> String {
     }
 }
 
-struct Ctx<'a> {
-    pool: &'a PgPool,
-    embedder: &'a Embedder,
-    reranker: &'a Reranker,
-    chat: &'a Chat,
-    opts: &'a Options<'a>,
+pub(crate) struct Ctx<'a> {
+    pub pool: &'a PgPool,
+    pub embedder: &'a Embedder,
+    pub reranker: &'a Reranker,
+    pub chat: &'a Chat,
+    pub opts: &'a Options<'a>,
 }
 
 /// One retrieval turn: the top `k` reranked passages for `query` not already shown.
@@ -218,7 +218,7 @@ async fn retrieve_turn(
         .collect())
 }
 
-async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
+pub(crate) async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
     let t0 = Instant::now();
     let mut t = Timings::default();
     let (mut passages, mut shown, mut queries) = (Vec::<Hit>::new(), HashSet::new(), Vec::new());
@@ -306,7 +306,7 @@ async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
     })
 }
 
-fn settings(cx: &Ctx<'_>, n: usize, reranker_file: &str) -> Value {
+pub(crate) fn settings(cx: &Ctx<'_>, n: usize, reranker_file: &str) -> Value {
     let o = cx.opts;
     let mut s = json!({
         "config": o.config,
