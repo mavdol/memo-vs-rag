@@ -33,3 +33,9 @@ __pycache__/
 # Python tooling
 .pytest_cache/
 .deepeval/
+
+# Local model weights (scripts/download_models.sh)
+models/
+
+# Throwaway test runs (real runs in results/ are versioned)
+results/scratch-*/

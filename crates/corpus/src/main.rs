@@ -18,6 +18,9 @@
 //!   `{qid, question, answer, answer_aliases, supporting (hop order), negatives}`.
 //! - `memo_id_map.json`: MeMo's paragraph IDs → our IDs. MeMo names a paragraph by its
 //!   position in a question (`<qid>_para<idx>_chunk0`), so one paragraph has several MeMo IDs.
+//! - `paper_index.jsonl`: the index the MeMo paper's RAG baselines searched, one entry per
+//!   (question, supporting or hard-negative position) `{entry_id, passage_id}`. Paragraphs
+//!   shared by several questions appear several times, as in their index.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -120,6 +123,7 @@ fn main() -> Result<()> {
     let mut by_key: HashMap<(String, String), usize> = HashMap::new();
     let mut id_owner: HashMap<String, (String, String)> = HashMap::new();
     let mut memo_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut paper_index: BTreeMap<String, String> = BTreeMap::new();
     let mut questions = Vec::with_capacity(qids.len());
 
     for qid in &qids {
@@ -155,6 +159,9 @@ fn main() -> Result<()> {
             };
             passages[i].in_memory |= in_memory;
             para_id.insert(p.idx, passages[i].id.clone());
+            if in_memory {
+                paper_index.insert(memo.clone(), passages[i].id.clone());
+            }
             memo_map.insert(memo, passages[i].id.clone());
         }
 
@@ -220,6 +227,16 @@ fn main() -> Result<()> {
     w.write_all(b"\n")?;
     w.flush()?;
 
+    let mut w = BufWriter::new(File::create(dir.join("paper_index.jsonl"))?);
+    for (entry_id, passage_id) in &paper_index {
+        serde_json::to_writer(
+            &mut w,
+            &serde_json::json!({"entry_id": entry_id, "passage_id": passage_id}),
+        )?;
+        w.write_all(b"\n")?;
+    }
+    w.flush()?;
+
     let in_memory = passages.iter().filter(|p| p.in_memory).count();
     let supporting: HashSet<&String> = questions.iter().flat_map(|q| &q.supporting).collect();
     let raw_paragraphs: usize = records.values().map(|r| r.paragraphs.len()).sum();
@@ -229,5 +246,6 @@ fn main() -> Result<()> {
     println!("memory corpus      {in_memory}");
     println!("supporting (uniq)  {}", supporting.len());
     println!("memo ids mapped    {}", memo_map.len());
+    println!("paper index        {} entries", paper_index.len());
     Ok(())
 }

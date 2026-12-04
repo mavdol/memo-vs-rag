@@ -1,0 +1,20 @@
+{
+  "candidates": 20,
+  "config": "rag-tuned",
+  "context": "passages numbered [i], title + text, accumulated over turns",
+  "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+  "executive_model": "deepseek-flash",
+  "executive_thinking": "disabled",
+  "index": "memory",
+  "k_per_turn": 9,
+  "max_tokens": 400,
+  "max_turns": 3,
+  "method": "tuned RAG: dense → rerank → multi-turn executive with citations and abstention",
+  "query_instruction": "Given a multi-hop question, retrieve Wikipedia passages that help answer it",
+  "reranker_file": "bge-reranker-v2-m3-f16.gguf",
+  "reranker_model": "BAAI/bge-reranker-v2-m3",
+  "response_format": "json_object",
+  "subset_size": 1000,
+  "system_prompt": "You answer multi-hop questions using only the numbered Wikipedia passages provided. Do not use any outside knowledge, even if you know the answer.\n\nReply with one JSON object, in one of these forms:\n{\"action\": \"answer\", \"answer\": \"<short answer: a name, date, number or short phrase, not a sentence>\", \"sources\": [<numbers of the passages that support the answer>], \"explanation\": \"<one or two sentences>\"}\n{\"action\": \"search\", \"query\": \"<a search query for the missing information>\", \"explanation\": \"<what is missing>\"}\n{\"action\": \"abstain\", \"explanation\": \"<why the passages are not enough>\"}\n\nAnswer only if the passages support every step of the reasoning, and cite all the passages you used. If a step is missing and searches remain, search for it. If no searches remain and a step is still missing, abstain.",
+  "temperature": 0.0
+}

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Download the local retrieval models (GGUF, for llama.cpp) into models/, pinned by revision.
+# Needs the Hugging Face CLI: pip install -U huggingface_hub  (provides `hf`).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+# Qwen3-Embedding-0.6B, official GGUF from Qwen. f16 = closest to the original weights
+# (checked against them by scripts/check_embedding_fidelity.py).
+hf download Qwen/Qwen3-Embedding-0.6B-GGUF Qwen3-Embedding-0.6B-f16.gguf \
+  --revision 370f27d7550e0def9b39c1f16d3fbaa13aa67728 \
+  --local-dir models/qwen3-embedding-0.6b
+
+# bge-reranker-v2-m3 (BAAI), converted to GGUF here from BAAI's official weights with
+# llama.cpp's own converter, at the commit of the llama.cpp build we serve with (b1b770d).
+# Why not a ready-made GGUF: the most used one (gpustack/bge-reranker-v2-m3-GGUF) failed
+# scripts/check_reranker_fidelity.py (same top-5 as the original on only 70 % of questions);
+# this conversion passes (100 %, max score difference 0.05). f16 = f32 results, half the size.
+RERANKER="models/bge-reranker-v2-m3-ours/bge-reranker-v2-m3-f16.gguf"
+if [[ ! -f "$RERANKER" ]]; then
+  hf download BAAI/bge-reranker-v2-m3 \
+    --revision 953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e \
+    --include "*.json" "*.safetensors" "sentencepiece.bpe.model" \
+    --local-dir models/bge-reranker-v2-m3-hf
+  LLAMA_CPP=b1b770d90d94cad9e9ea5b993bdbc383a522fb28
+  SRC="$(mktemp -d)"
+  trap 'rm -rf "$SRC"' EXIT
+  curl -sL "https://github.com/ggml-org/llama.cpp/archive/$LLAMA_CPP.tar.gz" \
+    | tar xz -C "$SRC" --strip-components=1 \
+        "llama.cpp-$LLAMA_CPP/convert_hf_to_gguf.py" "llama.cpp-$LLAMA_CPP/gguf-py" "llama.cpp-$LLAMA_CPP/conversion"
+  mkdir -p "$(dirname "$RERANKER")"
+  uv run --no-project --python 3.12 \
+    --with "torch>=2.4" --with "transformers>=4.45" --with sentencepiece \
+    --with protobuf --with numpy --with safetensors \
+    python "$SRC/convert_hf_to_gguf.py" models/bge-reranker-v2-m3-hf \
+      --outtype f16 --outfile "$RERANKER"
+  rm -rf models/bge-reranker-v2-m3-hf   # original weights only needed for the conversion
+fi
+
+ls -lh models/*/*.gguf

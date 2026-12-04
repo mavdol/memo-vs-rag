@@ -3,11 +3,17 @@
     uv run score.py results/<config>/answers.jsonl [--judge JUDGE|CROSSCHECK] [--concurrency 4] [--subset-size N]
 
 Writes `judge.jsonl` next to the answers (one verdict per qid) and prints a summary.
-Re-running is incremental: a verdict is reused if the answer text, the abstained flag
-and the judge model are unchanged.
+Re-running is incremental: each verdict stores the judge calls it took (`judgements`,
+keyed by rubric and rubric ID, see judge.py); a call is reused if the answer text, the
+abstained flag, the judge model and the rubric are unchanged. Only missing calls are made.
 
 Outcomes
 - answerable question (data/questions.jsonl):   correct | wrong | abstained | empty
+  The correctness rubric decides first (MeMo's, so accuracy is theirs). An answer judged
+  incorrect is then checked with the abstention rubric: a text that declines to answer
+  ("the context does not say…") is `abstained`, not `wrong`. Systems without an
+  abstention channel (the paper's baseline prompt) decline in the text; counting that as a
+  wrong answer would overstate their hallucinations. Accuracy is the same either way.
 - unanswerable question (data/subsets/unanswerable_50.jsonl):   abstained (= correct) | leak | invented | empty
   leak = the answer is the true answer although the evidence is missing from the corpus,
   so it comes from the model's pretraining knowledge; invented = any other answer.
@@ -33,7 +39,7 @@ from collections import Counter
 from pathlib import Path
 
 from gold import load_gold, load_jsonl, select_answers, subset_size
-from judge import OpenAICompatJudge, judge_abstains, judge_correct
+from judge import RUBRIC_IDS, OpenAICompatJudge, judge_abstains, judge_correct
 
 
 def answer_hash(rec: dict) -> str:
@@ -46,7 +52,20 @@ def cache_key(rec: dict) -> tuple[str, str]:
     return rec["qid"], answer_hash(rec)
 
 
-async def score_one(model, rec: dict, g: dict) -> dict:
+async def score_one(model, rec: dict, g: dict, known: dict | None = None) -> dict:
+    """The verdict for one answer. `known`: judge calls already made for this exact answer
+    (`judgements` of its stored verdict); reused while their rubric is unchanged."""
+    known = dict(known or {})
+    used: dict[str, dict] = {}
+
+    async def ask(rubric: str, call) -> tuple[bool, str]:
+        key = f"{rubric}@{RUBRIC_IDS[rubric]}"
+        if key not in known:
+            v = await call()
+            known[key] = {"pass": v.correct, "reason": v.reason}
+        used[key] = known[key]
+        return used[key]["pass"], used[key]["reason"]
+
     answer = (rec.get("answer") or "").strip()
     flagged = bool(rec.get("abstained"))
     out = {
@@ -57,21 +76,28 @@ async def score_one(model, rec: dict, g: dict) -> dict:
         "answer_hash": answer_hash(rec),
     }
 
+    def verdict(outcome: str, correct: bool, reason: str) -> dict:
+        return out | {"outcome": outcome, "correct": correct, "reason": reason, "judgements": used}
+
     # Decided without the judge.
     if not answer:
         if flagged:  # explicit abstention, nothing to check against the flag
-            return out | {"outcome": "abstained", "correct": g["kind"] == "unanswerable", "reason": "abstained flag, empty answer"}
-        return out | {"outcome": "empty", "correct": False, "reason": "empty answer without abstained flag"}
+            return verdict("abstained", g["kind"] == "unanswerable", "abstained flag, empty answer")
+        return verdict("empty", False, "empty answer without abstained flag")
     # With text, the judge decides from the text, whatever the flag says (as official.py's EM does).
+    question = g["question"]
     if g["kind"] == "answerable":
-        v = await judge_correct(model, g["question"], answer, g["refs"])
-        return out | {"outcome": "correct" if v.correct else "wrong", "correct": v.correct, "reason": v.reason}
+        correct, reason = await ask("correctness", lambda: judge_correct(model, question, answer, g["refs"]))
+        if correct:
+            return verdict("correct", True, reason)
+        declines, why = await ask("abstention", lambda: judge_abstains(model, question, answer))
+        return verdict("abstained", False, why) if declines else verdict("wrong", False, reason)
 
-    v = await judge_abstains(model, g["question"], answer)
-    if v.correct:
-        return out | {"outcome": "abstained", "correct": True, "reason": v.reason}
-    leak = await judge_correct(model, g["question"], answer, g["refs"])
-    return out | {"outcome": "leak" if leak.correct else "invented", "correct": False, "reason": leak.reason}
+    declines, why = await ask("abstention", lambda: judge_abstains(model, question, answer))
+    if declines:
+        return verdict("abstained", True, why)
+    leak, reason = await ask("correctness", lambda: judge_correct(model, question, answer, g["refs"]))
+    return verdict("leak" if leak else "invented", False, reason)
 
 
 def placeholder(qid: str, kind: str, outcome: str) -> dict:
@@ -117,34 +143,38 @@ async def main() -> None:
         if v["judge_model"] == model.get_model_name()
     }
 
-    todo = [a for a in answers if cache_key(a) not in cached]
-    print(f"{len(answers)} answers, {len(answers) - len(todo)} cached, {len(todo)} to judge with {model.get_model_name()}")
+    # Every answer is re-derived from its stored judge calls; only missing ones hit the API.
+    # A question whose judge call keeps failing is `pending`; re-run the command to retry it.
+    print(f"{len(answers)} answers, judging with {model.get_model_name()}")
+    by_key: dict[tuple[str, str], dict] = {}
+    failed, calls = [], 0
 
-    # Append each verdict as soon as it is ready, so a crash keeps the work done so far.
-    # A question whose judge call keeps failing is skipped; re-run the command to retry it.
-    results, failed = [], []
-
-    async def safe(a: dict) -> dict | None:
+    async def safe(a: dict) -> tuple[dict, int] | None:
+        known = cached.get(cache_key(a), {}).get("judgements", {})
+        before = set(known)
         try:
-            return await score_one(model, a, gold[a["qid"]])
+            v = await score_one(model, a, gold[a["qid"]], known)
         except Exception as e:  # noqa: BLE001
             failed.append(a["qid"])
             print(f"  ! {a['qid']}: {e}")
             return None
+        return v, len(set(v["judgements"]) - before)
 
+    # Append each new verdict as soon as it is ready, so a crash keeps the work done so far.
     with out_path.open("a") as f:
-        for fut in asyncio.as_completed([safe(a) for a in todo]):
-            v = await fut
-            if v is None:
+        for fut in asyncio.as_completed([safe(a) for a in answers]):
+            r = await fut
+            if r is None:
                 continue
-            results.append(v)
-            f.write(json.dumps(v, ensure_ascii=False) + "\n")
-            f.flush()
-            if len(results) % 50 == 0:
-                print(f"  {len(results)}/{len(todo)}")
-
-    # Keyed by (qid, answer hash): a verdict left over for an older answer is never reused.
-    by_key = cached | {(v["qid"], v["answer_hash"]): v for v in results}
+            v, new = r
+            by_key[(v["qid"], v["answer_hash"])] = v
+            if new:
+                calls += new
+                f.write(json.dumps(v, ensure_ascii=False) + "\n")
+                f.flush()
+                if calls % 50 < new:
+                    print(f"  {calls} judge calls")
+    print(f"{calls} judge calls made, the rest reused")
     verdicts = [by_key[cache_key(a)] for a in answers if cache_key(a) in by_key]
 
     with out_path.open("w") as f:  # final rewrite: one line per qid, in expected order

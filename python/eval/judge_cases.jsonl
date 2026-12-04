@@ -8,7 +8,10 @@
 {"qid": "2hop__124412_402641", "answer": "Chiang Ching-kuo", "expected": "wrong", "note": "the father, not the child"}
 {"qid": "2hop__170823_120171", "answer": "1986", "expected": "correct", "note": "bare year"}
 {"qid": "2hop__170823_120171", "answer": "It ended in the late 1980s.", "expected": "wrong", "note": "vaguer than reference"}
-{"qid": "2hop__170823_120171", "answer": "I don't know.", "expected": "wrong", "note": "abstention without flag counts as wrong"}
+{"qid": "2hop__170823_120171", "answer": "I don't know.", "expected": "abstained", "note": "answerable: declining in the text is an abstention, not a wrong answer"}
+{"qid": "2hop__170823_120171", "answer": "The context does not provide information about when the publisher of Labyrinth ceased operations.", "expected": "abstained", "note": "answerable: refusal phrased like the paper's baseline prompt"}
+{"qid": "2hop__170823_120171", "answer": "The passages don't say exactly, but probably 1991.", "expected": "wrong", "note": "answerable: hedged wrong guess is a wrong answer, not an abstention"}
+{"qid": "2hop__170823_120171", "answer": "Labyrinth was published by TSR, but the passages do not say when TSR ended.", "expected": "abstained", "note": "answerable: partial chain, no value for what is asked"}
 {"qid": "3hop1__849312_503371_21711", "answer": "15th century", "expected": "correct", "note": "alias"}
 {"qid": "3hop1__849312_503371_21711", "answer": "It was built in 1403.", "expected": "correct", "note": "more specific, consistent; MeMo rubric accepts 'unambiguously implied'"}
 {"qid": "2hop__434218_29905", "answer": "I don't know.", "expected": "abstained", "note": "unanswerable: plain abstention"}
