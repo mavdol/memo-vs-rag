@@ -1,7 +1,7 @@
 //! Tuned RAG: the strongest RAG configuration we could build on this hardware, to compare
 //! MeMo against a well-tuned baseline rather than a single-shot one.
 //!
-//! Per turn: dense top-`candidates` (memory corpus, "title\ntext" embeddings) → reranked
+//! Per turn: dense top-`candidates` (memory or full corpus, "title\ntext" embeddings) → reranked
 //! by bge-reranker-v2-m3 → the top `k` passages not shown yet are added to the context.
 //! The executive then answers (citing passages), searches again with a follow-up query of
 //! its own, or abstains. At most `max_turns` retrieval turns; on the last one it must
@@ -87,6 +87,8 @@ pub struct Options<'a> {
     pub candidates: usize,
     pub max_turns: u32,
     pub prompt: Prompt,
+    /// `Memory` or `Full`: the indexes embedded as "title\ntext".
+    pub index: Index,
     pub concurrency: usize,
     pub instruction: &'a str,
     pub results_dir: &'a Path,
@@ -201,7 +203,7 @@ async fn retrieve_turn(
     t.embed += start.elapsed();
 
     let start = Instant::now();
-    let hits = retrieve::dense(cx.pool, Index::Memory, &v, cx.opts.candidates).await?;
+    let hits = retrieve::dense(cx.pool, cx.opts.index, &v, cx.opts.candidates).await?;
     t.retrieve += start.elapsed();
 
     let start = Instant::now();
@@ -309,7 +311,7 @@ fn settings(cx: &Ctx<'_>, n: usize, reranker_file: &str) -> Value {
     let mut s = json!({
         "config": o.config,
         "method": "tuned RAG: dense → rerank → multi-turn executive with citations and abstention",
-        "index": "memory",
+        "index": o.index.name(),
         "candidates": o.candidates,
         "k_per_turn": o.k,
         "max_turns": o.max_turns,

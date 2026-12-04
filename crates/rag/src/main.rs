@@ -97,6 +97,9 @@ enum Command {
         /// System prompt: standard, or evidence (write the chain of facts first).
         #[arg(long, value_enum, default_value = "standard")]
         prompt: tuned::Prompt,
+        /// Corpus searched: memory (the paper's benchmark corpus) or full (all 11,655 paragraphs).
+        #[arg(long, value_enum, default_value = "memory")]
+        index: retrieve::Index,
     },
 }
 
@@ -213,7 +216,15 @@ async fn main() -> Result<()> {
             n,
             concurrency,
             prompt,
+            index,
         } => {
+            // The tuned RAG embeds and shows passages as "title\ntext"; the paper indexes are
+            // text-only embeddings (and `paper` has duplicates).
+            anyhow::ensure!(
+                matches!(index, retrieve::Index::Memory | retrieve::Index::Full),
+                "the tuned RAG searches the memory or full index, not {}",
+                index.name()
+            );
             let embedder = embed::Embedder::from_env()?;
             let instruction =
                 index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
@@ -243,6 +254,7 @@ async fn main() -> Result<()> {
                     candidates,
                     max_turns,
                     prompt,
+                    index,
                     concurrency,
                     instruction: &instruction,
                     results_dir: &results_dir,
