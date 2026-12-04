@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::answers::{AnswerFile, Latency, Question, Record, answer_all};
-use crate::chat::Chat;
+use crate::chat::{Chat, first_json};
 use crate::embed::{Embedder, query_text};
 use crate::rerank::Reranker;
 use crate::retrieve::{self, Hit, Index};
@@ -248,7 +248,7 @@ pub(crate) async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
         tokens_in += reply.input_tokens;
         tokens_out += reply.output_tokens;
         raw = reply.content;
-        decision = serde_json::from_str(&raw).unwrap_or_default();
+        decision = first_json(&raw).unwrap_or_default();
 
         let next = decision
             .query
@@ -261,9 +261,9 @@ pub(crate) async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
         }
     }
 
-    // An answer needs text; anything else (abstain, a search on the last turn, unparsable
-    // output) ends without one. Only an explicit "abstain" sets the flag: unparsable output
-    // is recorded as an empty answer, which the scorer counts as wrong.
+    // An answer needs text; anything else (abstain, a search on the last turn, output with no
+    // complete JSON object) ends without one. Only an explicit "abstain" sets the flag:
+    // unparsable output is recorded as an empty answer, which the scorer counts as wrong.
     let answer = if decision.action == "answer" {
         answer_text(&decision.answer)
     } else {
@@ -404,8 +404,17 @@ mod tests {
         );
         let d: Decision = serde_json::from_str(r#"{"action":"abstain"}"#).unwrap();
         assert!(d.answer.is_none() && d.sources.is_empty());
-        let d: Decision = serde_json::from_str("not json").unwrap_or_default();
+        let d: Decision = first_json("not json").unwrap_or_default();
         assert_eq!(d.action, "");
+        // r7, question 2hop__998_25839: a valid search, then a stray field after the brace.
+        let d: Decision = first_json(
+            r#"{"chain": [], "action": "search", "query": "USB 2.0 current"}, "explanation": "x"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (d.action.as_str(), d.query.as_deref()),
+            ("search", Some("USB 2.0 current"))
+        );
     }
 
     #[test]

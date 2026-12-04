@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 const MAX_ATTEMPTS: u32 = 6;
@@ -43,6 +44,18 @@ struct Message {
 struct Usage {
     prompt_tokens: u64,
     completion_tokens: u64,
+}
+
+/// The first complete JSON object in a model reply, from its first `{`. Text before it
+/// (a preamble, a code fence) and after it (a stray brace, a second object, a comment) is
+/// ignored: one malformed tail should not lose an otherwise valid reply. `None` if no
+/// complete object of type `T` starts there.
+pub fn first_json<T: DeserializeOwned>(text: &str) -> Option<T> {
+    let start = text.find('{')?;
+    serde_json::Deserializer::from_str(&text[start..])
+        .into_iter::<T>()
+        .next()?
+        .ok()
 }
 
 impl Chat {
@@ -165,5 +178,27 @@ impl Chat {
             }
         }
         bail!("executive failed after {MAX_ATTEMPTS} attempts: {last_err}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_json_recovers_a_valid_object_with_noise_around_it() {
+        let parse = |t: &str| first_json::<Value>(t);
+        // A real output: the object was closed early, then a stray field followed.
+        let v =
+            parse(r#"{"action": "search", "query": "USB current"}, "explanation": "x"}"#).unwrap();
+        assert_eq!(
+            (v["action"].as_str(), v["query"].as_str()),
+            (Some("search"), Some("USB current"))
+        );
+        assert_eq!(parse("```json\n{\"a\": 1}\n```").unwrap()["a"], 1);
+        assert_eq!(parse(r#"Sure: {"a": "}{"} {"b": 2}"#).unwrap()["a"], "}{");
+        assert!(parse("no json here").is_none());
+        assert!(parse(r#"{"a": 1"#).is_none()); // truncated
+        assert!(first_json::<Vec<u8>>(r#"{"a": 1}"#).is_none()); // wrong shape
     }
 }

@@ -121,7 +121,17 @@ impl AnswerFile {
     }
 
     /// Appends one record and flushes it to disk at once.
+    ///
+    /// Refuses a record flagged `abstained` that also has answer text: an abstention leaves
+    /// `answer` empty and puts any text in `explanation`. The scorer judges any answer text,
+    /// whatever the flag says, so such a record would be scored as an answer.
     pub fn write(&mut self, rec: &Record) -> Result<()> {
+        ensure!(
+            !rec.abstained || rec.answer.trim().is_empty(),
+            "{}: abstained with a non-empty answer ({:?}); put the text in `explanation`",
+            rec.qid,
+            rec.answer
+        );
         if !self.done.insert(rec.qid.clone()) {
             anyhow::bail!("{} answered twice", rec.qid);
         }
@@ -202,4 +212,36 @@ where
         failed.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(qid: &str, answer: &str, abstained: bool) -> Record {
+        Record {
+            qid: qid.into(),
+            answer: answer.into(),
+            abstained,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn write_refuses_abstention_with_text_and_duplicates() {
+        let dir = std::env::temp_dir().join(format!("answers-test-{}", std::process::id()));
+        let mut f = AnswerFile::open(&dir, "c").unwrap();
+        let err = f.write(&record("q1", "I don't know", true)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("abstained with a non-empty answer")
+        );
+        f.write(&record("q1", "", true)).unwrap(); // the refused record did not count as done
+        f.write(&record("q2", " ", true)).unwrap();
+        f.write(&record("q3", "Paris", false)).unwrap();
+        assert!(f.write(&record("q3", "Lyon", false)).is_err());
+        let lines = fs::read_to_string(f.path()).unwrap().lines().count();
+        assert_eq!(lines, 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
