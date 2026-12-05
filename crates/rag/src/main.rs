@@ -164,11 +164,11 @@ fn subset_size(n: Option<usize>) -> usize {
     })
 }
 
-/// The retrieval store, for the commands that search (MeMo's protocol does not).
-async fn connect() -> Result<sqlx::PgPool> {
+/// The dataset's retrieval store, for the commands that search (MeMo's protocol does not).
+async fn connect(dataset: dataset::Dataset) -> Result<sqlx::PgPool> {
     PgPoolOptions::new()
         .max_connections(8)
-        .connect(&env("DATABASE_URL")?)
+        .connect(&env(&dataset.env_var("DATABASE_URL"))?)
         .await
         .context("cannot reach Postgres: is it running? (scripts/db.sh up)")
 }
@@ -186,23 +186,15 @@ async fn main() -> Result<()> {
         Err(e) => return Err(e).context("cannot parse .env"),
     }
     let cli = Cli::parse();
-<<<<<<< HEAD
-=======
     let dataset = cli.dataset;
     let data_dir = dataset.data_dir(&cli.data_dir);
     let results_dir = dataset.results_dir(&PathBuf::from(
         std::env::var("RESULTS_DIR").unwrap_or_else(|_| "results".into()),
     ));
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect(&env(&dataset.env_var("DATABASE_URL"))?)
-        .await
-        .context("cannot reach Postgres: is it running? (scripts/db.sh up)")?;
->>>>>>> main
 
     match cli.command {
         Command::Index { reembed } => {
-            let pool = connect().await?;
+            let pool = connect(dataset).await?;
             let embedder = embed::Embedder::from_env()?;
             let instruction = env(&dataset.env_var("EMBEDDING_QUERY_INSTRUCTION"))?;
             index::run(
@@ -223,14 +215,11 @@ async fn main() -> Result<()> {
             variants,
             candidates,
         } => {
-<<<<<<< HEAD
-            let pool = connect().await?;
-=======
             anyhow::ensure!(
                 dataset == dataset::Dataset::Musique,
                 "recall needs gold supporting passages: MuSiQue only"
             );
->>>>>>> main
+            let pool = connect(dataset).await?;
             let embedder = embed::Embedder::from_env()?;
             let instruction = index::query_setup(
                 &pool,
@@ -266,7 +255,7 @@ async fn main() -> Result<()> {
             n,
             concurrency,
         } => {
-            let pool = connect().await?;
+            let pool = connect(dataset).await?;
             let embedder = embed::Embedder::from_env()?;
             let instruction = index::query_setup(
                 &pool,
@@ -306,7 +295,7 @@ async fn main() -> Result<()> {
             prompt,
             index,
         } => {
-            let pool = connect().await?;
+            let pool = connect(dataset).await?;
             // The tuned RAG embeds and shows passages as "title\ntext"; the paper indexes are
             // text-only embeddings (and `paper` has duplicates).
             anyhow::ensure!(
@@ -368,10 +357,14 @@ async fn main() -> Result<()> {
                     Err(_) => Ok(default),
                 }
             };
+            // MeMo on NarrativeQA needs MeMo's NarrativeQA memory, not served yet.
+            anyhow::ensure!(
+                dataset == dataset::Dataset::Musique,
+                "memo runs on MuSiQue only for now"
+            );
             let executive = chat::Chat::from_env()?;
             let memory = chat::Chat::memory_from_env("MEMO_OFFICIAL")?;
-            let n = subset_size(n);
-            let mut questions = answers::expected(&cli.data_dir, n)?;
+            let (mut questions, n) = answers::expected(&data_dir, dataset, subset_size(n))?;
             let config = config.unwrap_or_else(|| format!("memo-{}", variant.name()));
             if let Some(k) = limit {
                 anyhow::ensure!(
@@ -380,8 +373,6 @@ async fn main() -> Result<()> {
                 );
                 questions.truncate(k);
             }
-            let results_dir =
-                PathBuf::from(std::env::var("RESULTS_DIR").unwrap_or_else(|_| "results".into()));
             memo::run(
                 &executive,
                 &memory,
@@ -406,14 +397,11 @@ async fn main() -> Result<()> {
             every,
             out,
         } => {
-<<<<<<< HEAD
-            let pool = connect().await?;
-=======
             anyhow::ensure!(
                 dataset == dataset::Dataset::Musique,
                 "latency is measured on MuSiQue only"
             );
->>>>>>> main
+            let pool = connect(dataset).await?;
             let embedder = embed::Embedder::from_env()?;
             let instruction = index::query_setup(
                 &pool,

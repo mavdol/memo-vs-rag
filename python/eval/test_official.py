@@ -50,7 +50,6 @@ def test_support_is_null_without_sources_field():
     assert score({"qid": "q", "answer": "1986", "sources": []}, g)["support"]["f1"] == 0.0
 
 
-<<<<<<< HEAD
 def test_em_uses_the_short_answer_of_sentence_answers():
     g = {"refs": ["June 1982"], "supporting": []}
     sentence = "Maradona was signed by Barcelona in June 1982, for a record fee."
@@ -58,7 +57,8 @@ def test_em_uses_the_short_answer_of_sentence_answers():
     assert score({"qid": "q", "answer": sentence, "short_answer": "June 1982"}, g)["em"] == 1.0
     # An empty short answer (the system declined) scores 0, not the sentence.
     assert score({"qid": "q", "answer": sentence, "short_answer": ""}, g)["f1"] == 0.0
-=======
+
+
 def test_narrativeqa_has_two_references_and_no_support():
     gold = load_gold("narrativeqa")
     assert len(gold) == 293
@@ -68,4 +68,3 @@ def test_narrativeqa_has_two_references_and_no_support():
     qid, g = next(iter(gold.items()))
     assert score({"qid": qid, "answer": g["refs"][1], "sources": ["x#1"]}, g)["support"] is None
     assert has_support(load_gold("musique"))
->>>>>>> main
