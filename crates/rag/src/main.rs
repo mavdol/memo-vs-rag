@@ -7,12 +7,18 @@
 //!     cargo run --release -p rag -- memo         # MeMo's protocol with its memory model → results/<config>/
 //!     cargo run --release -p rag -- latency results/<config>…   # latency, one question at a time
 //!
+//! `--dataset narrativeqa` (any command but recall and latency): NarrativeQA instead of
+//! MuSiQue, from data/narrativeqa/ into results/narrativeqa/, with its own database and
+//! query instruction (NARRATIVEQA_DATABASE_URL, NARRATIVEQA_EMBEDDING_QUERY_INSTRUCTION;
+//! see dataset.rs).
+//!
 //! Configuration comes from `.env` (see .env.example): DATABASE_URL, EMBEDDING_BASE_URL,
 //! EMBEDDING_MODEL, EMBEDDING_QUERY_INSTRUCTION, RERANKER_*, EXECUTIVE_* and SUBSET_SIZE,
 //! RESULTS_DIR, MEMO_OFFICIAL_* and MEMO_* (MeMo's budgets).
 
 mod answers;
 mod chat;
+mod dataset;
 mod embed;
 mod index;
 mod latency;
@@ -33,6 +39,11 @@ use sqlx::postgres::PgPoolOptions;
 struct Cli {
     #[arg(long, default_value = "data")]
     data_dir: PathBuf,
+    /// Benchmark: musique (data/, results/) or narrativeqa (data/narrativeqa/,
+    /// results/narrativeqa/, and NARRATIVEQA_DATABASE_URL and
+    /// NARRATIVEQA_EMBEDDING_QUERY_INSTRUCTION instead of the unprefixed ones).
+    #[arg(long, value_enum, default_value = "musique", global = true)]
+    dataset: dataset::Dataset,
     #[command(subcommand)]
     command: Command,
 }
@@ -70,8 +81,8 @@ enum Command {
         /// Name of the results folder; default `rag-simple-<index>-k<k>`.
         #[arg(long)]
         config: Option<String>,
-        /// Number of the 1,000 questions; default SUBSET_SIZE, else 1000. The 50
-        /// unanswerable questions are always added.
+        /// Number of questions (MeMo's order); default SUBSET_SIZE, else 1000 (NarrativeQA
+        /// has 293). MuSiQue's 50 unanswerable questions are always added.
         #[arg(long)]
         n: Option<usize>,
         /// Questions in flight at once.
@@ -92,7 +103,8 @@ enum Command {
         /// Name of the results folder.
         #[arg(long, default_value = "rag-tuned")]
         config: String,
-        /// Number of the 1,000 questions; default SUBSET_SIZE, else 1000.
+        /// Number of questions (MeMo's order); default SUBSET_SIZE, else 1000 (NarrativeQA
+        /// has 293).
         #[arg(long)]
         n: Option<usize>,
         /// Questions in flight at once.
@@ -101,7 +113,8 @@ enum Command {
         /// System prompt: standard, or evidence (write the chain of facts first).
         #[arg(long, value_enum, default_value = "standard")]
         prompt: tuned::Prompt,
-        /// Corpus searched: memory (the paper's benchmark corpus) or full (all 11,655 paragraphs).
+        /// Corpus searched: memory (the paper's benchmark corpus) or full (MuSiQue: all 11,655
+        /// paragraphs; NarrativeQA: the same as memory).
         #[arg(long, value_enum, default_value = "memory")]
         index: retrieve::Index,
     },
@@ -173,17 +186,31 @@ async fn main() -> Result<()> {
         Err(e) => return Err(e).context("cannot parse .env"),
     }
     let cli = Cli::parse();
+<<<<<<< HEAD
+=======
+    let dataset = cli.dataset;
+    let data_dir = dataset.data_dir(&cli.data_dir);
+    let results_dir = dataset.results_dir(&PathBuf::from(
+        std::env::var("RESULTS_DIR").unwrap_or_else(|_| "results".into()),
+    ));
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect(&env(&dataset.env_var("DATABASE_URL"))?)
+        .await
+        .context("cannot reach Postgres: is it running? (scripts/db.sh up)")?;
+>>>>>>> main
 
     match cli.command {
         Command::Index { reembed } => {
             let pool = connect().await?;
             let embedder = embed::Embedder::from_env()?;
-            let instruction = env("EMBEDDING_QUERY_INSTRUCTION")?;
+            let instruction = env(&dataset.env_var("EMBEDDING_QUERY_INSTRUCTION"))?;
             index::run(
                 &pool,
                 &embedder,
                 index::Options {
-                    data_dir: &cli.data_dir,
+                    dataset,
+                    data_dir: &data_dir,
                     reembed,
                     query_instruction: &instruction,
                 },
@@ -196,10 +223,22 @@ async fn main() -> Result<()> {
             variants,
             candidates,
         } => {
+<<<<<<< HEAD
             let pool = connect().await?;
+=======
+            anyhow::ensure!(
+                dataset == dataset::Dataset::Musique,
+                "recall needs gold supporting passages: MuSiQue only"
+            );
+>>>>>>> main
             let embedder = embed::Embedder::from_env()?;
-            let instruction =
-                index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
+            let instruction = index::query_setup(
+                &pool,
+                dataset,
+                &embedder,
+                &env(&dataset.env_var("EMBEDDING_QUERY_INSTRUCTION"))?,
+            )
+            .await?;
             let reranker = if variants.iter().any(|v| v.ends_with("-rerank")) {
                 Some(rerank::Reranker::from_env()?)
             } else {
@@ -209,7 +248,7 @@ async fn main() -> Result<()> {
                 &pool,
                 &embedder,
                 reranker.as_ref(),
-                &cli.data_dir,
+                &data_dir,
                 recall::Options {
                     n: subset_size(n),
                     ks: &k,
@@ -229,20 +268,23 @@ async fn main() -> Result<()> {
         } => {
             let pool = connect().await?;
             let embedder = embed::Embedder::from_env()?;
-            let instruction =
-                index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
+            let instruction = index::query_setup(
+                &pool,
+                dataset,
+                &embedder,
+                &env(&dataset.env_var("EMBEDDING_QUERY_INSTRUCTION"))?,
+            )
+            .await?;
             let chat = chat::Chat::from_env()?;
-            let n = subset_size(n);
-            let questions = answers::expected(&cli.data_dir, n)?;
+            let (questions, n) = answers::expected(&data_dir, dataset, subset_size(n))?;
             let config = config.unwrap_or_else(|| format!("rag-simple-{}-k{k}", index.name()));
-            let results_dir =
-                PathBuf::from(std::env::var("RESULTS_DIR").unwrap_or_else(|_| "results".into()));
             simple::run(
                 &pool,
                 &embedder,
                 &chat,
                 &questions,
                 n,
+                dataset,
                 simple::Options {
                     index,
                     k,
@@ -273,8 +315,13 @@ async fn main() -> Result<()> {
                 index.name()
             );
             let embedder = embed::Embedder::from_env()?;
-            let instruction =
-                index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
+            let instruction = index::query_setup(
+                &pool,
+                dataset,
+                &embedder,
+                &env(&dataset.env_var("EMBEDDING_QUERY_INSTRUCTION"))?,
+            )
+            .await?;
             let reranker = rerank::Reranker::from_env()?;
             let chat = chat::Chat::from_env()?;
             let max_turns = max_turns
@@ -284,10 +331,7 @@ async fn main() -> Result<()> {
                         .and_then(|v| v.parse().ok())
                 })
                 .unwrap_or(3);
-            let n = subset_size(n);
-            let questions = answers::expected(&cli.data_dir, n)?;
-            let results_dir =
-                PathBuf::from(std::env::var("RESULTS_DIR").unwrap_or_else(|_| "results".into()));
+            let (questions, n) = answers::expected(&data_dir, dataset, subset_size(n))?;
             tuned::run(
                 &pool,
                 &embedder,
@@ -295,7 +339,9 @@ async fn main() -> Result<()> {
                 &chat,
                 &questions,
                 n,
+                dataset,
                 tuned::Options {
+                    dataset,
                     config: &config,
                     k,
                     candidates,
@@ -360,10 +406,22 @@ async fn main() -> Result<()> {
             every,
             out,
         } => {
+<<<<<<< HEAD
             let pool = connect().await?;
+=======
+            anyhow::ensure!(
+                dataset == dataset::Dataset::Musique,
+                "latency is measured on MuSiQue only"
+            );
+>>>>>>> main
             let embedder = embed::Embedder::from_env()?;
-            let instruction =
-                index::query_setup(&pool, &embedder, &env("EMBEDDING_QUERY_INSTRUCTION")?).await?;
+            let instruction = index::query_setup(
+                &pool,
+                dataset,
+                &embedder,
+                &env(&dataset.env_var("EMBEDDING_QUERY_INSTRUCTION"))?,
+            )
+            .await?;
             let reranker = rerank::Reranker::from_env()?;
             let (reranker_file, _) = reranker.server_info().await?;
             let chat = chat::Chat::from_env()?;
@@ -376,7 +434,7 @@ async fn main() -> Result<()> {
                     instruction: &instruction,
                     reranker_file: &reranker_file,
                 },
-                &cli.data_dir,
+                &data_dir,
                 latency::Options {
                     folders: &folders,
                     n,

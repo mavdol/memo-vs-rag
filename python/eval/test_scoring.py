@@ -190,7 +190,7 @@ def test_cli_counts_pending_and_missing_and_exits_1(judge, monkeypatch, tmp_path
         return Verdict(True, "stub")
 
     monkeypatch.setattr(score, "judge_correct", flaky_correct)
-    monkeypatch.setattr(score, "load_gold", lambda: GOLD)
+    monkeypatch.setattr(score, "load_gold", lambda dataset="musique": GOLD)
     monkeypatch.setattr(score, "OpenAICompatJudge", lambda *a, **k: Model())
     monkeypatch.setattr("sys.argv", ["score.py", str(answers), "--subset-size", "3"])
 
@@ -217,7 +217,7 @@ def test_cli_rerun_reuses_every_judge_call(judge, monkeypatch, tmp_path, capsys)
     answers = tmp_path / "answers.jsonl"
     rows = [{"qid": "a1", "answer": "x"}, {"qid": "a2", "answer": "I don't know"}, {"qid": "u1", "answer": "w"}]
     answers.write_text("".join(json.dumps(r) + "\n" for r in rows))
-    monkeypatch.setattr(score, "load_gold", lambda: GOLD)
+    monkeypatch.setattr(score, "load_gold", lambda dataset="musique": GOLD)
     monkeypatch.setattr(score, "OpenAICompatJudge", lambda *a, **k: Model())
     monkeypatch.setattr("sys.argv", ["score.py", str(answers), "--subset-size", "2"])
 

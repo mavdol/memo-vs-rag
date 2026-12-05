@@ -17,6 +17,7 @@ use sqlx::PgPool;
 
 use crate::answers::{AnswerFile, Latency, Question, Record, answer_all};
 use crate::chat::Chat;
+use crate::dataset::Dataset;
 use crate::embed::{Embedder, query_text};
 use crate::retrieve::{self, Index};
 
@@ -174,13 +175,12 @@ pub async fn run(
     chat: &Chat,
     questions: &[Question],
     n: usize,
+    dataset: Dataset,
     opts: Options<'_>,
 ) -> Result<()> {
-    let mut file = AnswerFile::open_run(
-        opts.results_dir,
-        opts.config,
-        &settings(&opts, chat, embedder, n),
-    )?;
+    let mut run_settings = settings(&opts, chat, embedder, n);
+    dataset.tag(&mut run_settings);
+    let mut file = AnswerFile::open_run(opts.results_dir, opts.config, &run_settings)?;
     println!(
         "{} ({} index, k = {}, {})",
         opts.config,

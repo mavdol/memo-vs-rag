@@ -1,6 +1,7 @@
 """Compare configurations on the same questions, with uncertainty.
 
     uv run compare.py results/A results/B results/C [--pair A:C] [--subset-size N]
+    uv run compare.py results/narrativeqa/A results/narrativeqa/B --dataset narrativeqa
 
 Reads each configuration's `answers.jsonl` and `judge.jsonl` (run score.py first) and
 prints Markdown tables. No API calls.
@@ -11,7 +12,8 @@ Question sets (answerable questions, in MeMo's order):
             settings were measured on them, and `SUBSET_SIZE=300` runs cover exactly them).
 - held-out: questions 301–1,000. No choice is made on them: a gain that holds here is
             not the result of tuning on the test.
-The 50 unanswerable questions are reported as counts only: with 50 questions, a 95 %
+NarrativeQA (293 questions) has no tuning split: no choice is made on it. The 50
+unanswerable MuSiQue questions are reported as counts only: with 50 questions, a 95 %
 interval is about ±14 points, too wide to rank systems.
 
 Statistics, all paired (every configuration answers the same questions):
@@ -40,7 +42,14 @@ from collections import Counter
 from itertools import pairwise
 from pathlib import Path
 
-from gold import load_gold, load_jsonl, select_answers, subset_size
+from gold import (
+    add_dataset_arg,
+    has_support,
+    load_gold,
+    load_jsonl,
+    select_answers,
+    subset_size,
+)
 from official import answer_scores, support_scores
 from score import complete_rows
 
@@ -114,8 +123,9 @@ class Config:
             a = (rec["short_answer"] if "short_answer" in rec else rec.get("answer")) or ""
             em, f1 = answer_scores(a, gold[q]["refs"]) if a else (0, 0.0)
             self.em[q], self.f1[q] = em, f1
-        # Support only for configurations that cite; a missing answer cites nothing.
-        self.cites = any("sources" in a for a in by_answer.values())
+        # Support only for configurations that cite, on datasets with gold passages; a
+        # missing answer cites nothing.
+        self.cites = has_support(gold) and any("sources" in a for a in by_answer.values())
         self.support = {
             q: support_scores((by_answer.get(q) or {}).get("sources") or [], gold[q]["supporting"])
             for q in expected
@@ -232,9 +242,10 @@ def main() -> None:
     ap.add_argument("folders", type=Path, nargs="+", help="results/<config> folders")
     ap.add_argument("--pair", action="append", default=[], help="A:B (folder names); default: consecutive")
     ap.add_argument("--subset-size", type=int, default=subset_size(), help="default: SUBSET_SIZE in .env, else 1000")
+    add_dataset_arg(ap)
     args = ap.parse_args()
 
-    gold = load_gold()
+    gold = load_gold(args.dataset)
     configs = [Config(f, gold, args.subset_size) for f in args.folders]
     judges = set().union(*(c.judges for c in configs))
     if len(judges) > 1:
@@ -253,7 +264,8 @@ def main() -> None:
         lines += ["", "## Paired differences (B − A)", ""] + pair_table(pairs, sets)
     if any(c.cites for c in configs):
         lines += ["", "## Sources (support), configurations that cite", ""] + support_table(configs, sets)
-    lines += ["", "## Unanswerable questions (counts only)", ""] + unanswerable_table(configs, gold)
+    if any(g["kind"] == "unanswerable" for g in gold.values()):
+        lines += ["", "## Unanswerable questions (counts only)", ""] + unanswerable_table(configs, gold)
     print("\n".join(lines))
     pending = {c.name: c.pending for c in configs if c.pending}
     if pending:

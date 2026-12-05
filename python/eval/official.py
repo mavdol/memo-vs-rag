@@ -30,7 +30,14 @@ import re
 import string
 from pathlib import Path
 
-from gold import load_gold, load_jsonl, select_answers, subset_size
+from gold import (
+    add_dataset_arg,
+    has_support,
+    load_gold,
+    load_jsonl,
+    select_answers,
+    subset_size,
+)
 
 # --- Answer metrics (MuSiQue's metrics/answer.py) ------------------------------------------
 
@@ -95,12 +102,12 @@ def score(rec: dict, g: dict) -> dict:
     text = rec["short_answer"] if "short_answer" in rec else rec.get("answer")
     em, f1 = answer_scores(text or "", g["refs"])
     out = {"qid": rec["qid"], "config": rec.get("config"), "em": em, "f1": f1, "support": None}
-    if "sources" in rec:
+    if "sources" in rec and g["supporting"] is not None:
         out["support"] = support_scores(rec["sources"] or [], g["supporting"])
     return out
 
 
-def summarise(rows: list[dict]) -> None:
+def summarise(rows: list[dict], gold_support: bool = True) -> None:
     n = len(rows)
     missing = sum(bool(r.get("missing")) for r in rows)
     print(f"answerable n={n} (missing={missing})  EM={sum(r['em'] for r in rows) / n:.1%}  F1={sum(r['f1'] for r in rows) / n:.1%}")
@@ -111,8 +118,10 @@ def summarise(rows: list[dict]) -> None:
             f"support    n={len(sup)}  P={avg['precision']:.1%}  R={avg['recall']:.1%}  "
             f"F1={avg['f1']:.1%}  EM={avg['em']:.1%}"
         )
-    else:
+    elif gold_support:
         print("support    n/a (no `sources` field in the answers)")
+    else:
+        print("support    n/a (no gold passages in this dataset)")
 
 
 def missing_row(qid: str, cites: bool) -> dict:
@@ -126,11 +135,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("answers", type=Path)
     ap.add_argument("--subset-size", type=int, default=subset_size(), help="default: SUBSET_SIZE in .env, else 1000")
+    add_dataset_arg(ap)
     args = ap.parse_args()
 
-    gold = load_gold()
+    gold = load_gold(args.dataset)
     expected, by_qid = select_answers(load_jsonl(args.answers), gold, args.subset_size)
-    cites = any("sources" in a for a in by_qid.values())
+    cites = has_support(gold) and any("sources" in a for a in by_qid.values())
     rows = [
         score(by_qid[q], gold[q]) if q in by_qid else missing_row(q, cites)
         for q in expected
@@ -144,7 +154,7 @@ def main() -> None:
         for r in rows:
             f.write(json.dumps(r) + "\n")
     print(f"written: {out_path}")
-    summarise(rows)
+    summarise(rows, has_support(gold))
 
 
 if __name__ == "__main__":

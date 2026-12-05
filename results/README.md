@@ -26,3 +26,19 @@ uv run compare.py ../../results/rag-simple-paper-k9 ../../results/rag-simple-pap
 ```
 
 `rag-simple-paper-k9/judge.google-gemini-api.jsonl` holds 141 verdicts from the same judge model served by Google's API instead of OpenRouter, kept to show that the two hosts agree (138 of 141).
+
+## NarrativeQA (`narrativeqa/`)
+
+The MeMo paper's NarrativeQA subset: 293 questions over 10 novels and film scripts, searched as HippoRAG 2's 4,111 passages (see `data/narrativeqa/README.md`). The same configurations with their MuSiQue settings; only the embedding query instruction and the first sentence of the tuned prompts describe NarrativeQA instead of multi-hop Wikipedia questions (recorded in each `settings.json`). No unanswerable set, and no gold passages, so no support score.
+
+| folder | what it is | questions |
+|---|---|---|
+| `narrativeqa/rag-simple-paper-k9` | the MeMo paper's RAG baseline: the passages its NarrativeQA baselines search, top 9, their prompt | 293 |
+| `narrativeqa/rag-tuned` | reranked, multi-turn RAG that cites its passages and may abstain | 293 |
+| `narrativeqa/rag-tuned-evidence` | the same with the evidence chain (the final RAG on MuSiQue) | 293 |
+
+```sh
+cd python/eval
+uv run compare.py --dataset narrativeqa ../../results/narrativeqa/rag-simple-paper-k9 \
+  ../../results/narrativeqa/rag-tuned ../../results/narrativeqa/rag-tuned-evidence
+```
