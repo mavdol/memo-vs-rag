@@ -2,6 +2,8 @@
 # Postgres + pgvector in a container, for the retrieval store.
 #
 #   scripts/db.sh up       start (creates the volume and applies sql/schema.sql)
+#   DB_NAME=mgr_nqa scripts/db.sh up     same, for another database in the same container
+#                                        (created if missing): one database per dataset
 #   scripts/db.sh down     stop and remove the container (data is kept in the volume)
 #   scripts/db.sh psql     open a psql shell (or: scripts/db.sh psql -c "select 1")
 #   scripts/db.sh reset    down + delete the volume (all data lost)
@@ -10,6 +12,7 @@
 # Works with Apple's `container` (macOS 26+) or Docker: same flags. Picks `container` if
 # its service is running, else `docker`; override with CONTAINER_CLI=docker.
 # Connection: postgres://mgr:mgr@localhost:5432/mgr (DATABASE_URL in .env.example).
+# DB_NAME selects the database for `up` and `psql` (default mgr).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +21,7 @@ VOLUME=mgr-pgdata
 # pgvector/pgvector:pg17 pinned by digest: PostgreSQL 17.12 + pgvector 0.8.7 (multi-arch).
 IMAGE=pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
 PORT="${PGPORT:-5432}"
+DB="${DB_NAME:-mgr}"
 
 if [[ -n "${CONTAINER_CLI:-}" ]]; then
   CLI="$CONTAINER_CLI"
@@ -32,7 +36,7 @@ fi
 
 running() { "$CLI" ls --format json 2>/dev/null | grep -q "\"$NAME\"" || "$CLI" ls 2>/dev/null | grep -qw "$NAME"; }
 
-psql_in() { "$CLI" exec -i "$NAME" psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U mgr -d mgr "$@"; }
+psql_in() { "$CLI" exec -i "$NAME" psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U mgr -d "$DB" "$@"; }
 
 wait_ready() {
   # Check over TCP: on first start the image runs a temporary, socket-only server while it
@@ -63,8 +67,13 @@ case "${1:-}" in
       echo "started $NAME with $CLI on 127.0.0.1:$PORT"
     fi
     wait_ready
+    if ! "$CLI" exec "$NAME" psql -h 127.0.0.1 -U mgr -d mgr -tAc \
+        "SELECT 1 FROM pg_database WHERE datname = '$DB'" | grep -q 1; then
+      "$CLI" exec "$NAME" createdb -h 127.0.0.1 -U mgr "$DB"
+      echo "created database $DB"
+    fi
     psql_in -q < "$ROOT/sql/schema.sql"
-    echo "schema applied"
+    echo "schema applied to $DB"
     ;;
   down)
     "$CLI" stop "$NAME" >/dev/null 2>&1 || true
@@ -74,7 +83,7 @@ case "${1:-}" in
   psql)
     shift
     if [[ -t 0 && $# -eq 0 ]]; then
-      "$CLI" exec -it "$NAME" psql -h 127.0.0.1 -U mgr -d mgr
+      "$CLI" exec -it "$NAME" psql -h 127.0.0.1 -U mgr -d "$DB"
     else
       psql_in "$@"
     fi
@@ -88,7 +97,7 @@ case "${1:-}" in
     if running; then echo "$NAME running ($CLI)"; else echo "$NAME not running ($CLI)"; fi
     ;;
   *)
-    sed -n '2,13p' "$0"
+    sed -n '2,15p' "$0"
     exit 1
     ;;
 esac

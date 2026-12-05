@@ -23,6 +23,7 @@ use sqlx::PgPool;
 
 use crate::answers::{AnswerFile, Latency, Question, Record, answer_all};
 use crate::chat::{Chat, first_json};
+use crate::dataset::Dataset;
 use crate::embed::{Embedder, query_text};
 use crate::rerank::Reranker;
 use crate::retrieve::{self, Hit, Index};
@@ -55,6 +56,12 @@ Rules:
 - A step has no passage and searches remain: search for that step only, naming the entities the earlier steps found.
 - A step has no passage and no searches remain: abstain."#;
 
+/// The prompts' description of the questions and passages. On NarrativeQA it is replaced by
+/// a description of that dataset, the rest of the prompt unchanged (`Prompt::system`).
+const MUSIQUE_OPENING: &str =
+    "You answer multi-hop questions using only the numbered Wikipedia passages provided.";
+const NARRATIVEQA_OPENING: &str = "You answer questions about a story using only the numbered passages of the book or film script provided.";
+
 /// Which system prompt the executive gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Prompt {
@@ -65,10 +72,14 @@ pub enum Prompt {
 }
 
 impl Prompt {
-    fn system(self) -> &'static str {
-        match self {
+    fn system(self, dataset: Dataset) -> String {
+        let prompt = match self {
             Prompt::Standard => SYSTEM_PROMPT,
             Prompt::Evidence => EVIDENCE_PROMPT,
+        };
+        match dataset {
+            Dataset::Musique => prompt.to_owned(),
+            Dataset::Narrativeqa => prompt.replacen(MUSIQUE_OPENING, NARRATIVEQA_OPENING, 1),
         }
     }
 
@@ -82,6 +93,7 @@ impl Prompt {
 }
 
 pub struct Options<'a> {
+    pub dataset: Dataset,
     pub config: &'a str,
     pub k: usize,
     pub candidates: usize,
@@ -235,7 +247,7 @@ pub(crate) async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
         queries.push(query.clone());
 
         let messages = [
-            json!({"role": "system", "content": cx.opts.prompt.system()}),
+            json!({"role": "system", "content": cx.opts.prompt.system(cx.opts.dataset)}),
             json!({"role": "user", "content": user_message(&q.question, &passages, &queries, turn, cx.opts.max_turns)}),
         ];
         let start = Instant::now();
@@ -316,7 +328,7 @@ pub(crate) fn settings(cx: &Ctx<'_>, n: usize, reranker_file: &str) -> Value {
         "k_per_turn": o.k,
         "max_turns": o.max_turns,
         "context": "passages numbered [i], title + text, accumulated over turns",
-        "system_prompt": o.prompt.system(),
+        "system_prompt": o.prompt.system(o.dataset),
         "response_format": "json_object",
         "temperature": TEMPERATURE,
         "max_tokens": o.prompt.max_tokens(),
@@ -343,6 +355,7 @@ pub async fn run(
     chat: &Chat,
     questions: &[Question],
     n: usize,
+    dataset: Dataset,
     opts: Options<'_>,
 ) -> Result<()> {
     let cx = Ctx {
@@ -353,11 +366,9 @@ pub async fn run(
         opts: &opts,
     };
     let (reranker_file, _) = reranker.server_info().await?;
-    let mut file = AnswerFile::open_run(
-        opts.results_dir,
-        opts.config,
-        &settings(&cx, n, &reranker_file),
-    )?;
+    let mut run_settings = settings(&cx, n, &reranker_file);
+    dataset.tag(&mut run_settings);
+    let mut file = AnswerFile::open_run(opts.results_dir, opts.config, &run_settings)?;
     println!(
         "{} (dense top-{} → rerank → top-{} per turn, ≤ {} turns, {})",
         opts.config,
@@ -378,6 +389,21 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrativeqa_prompts_differ_only_in_the_opening() {
+        for prompt in [Prompt::Standard, Prompt::Evidence] {
+            let musique = prompt.system(Dataset::Musique);
+            let nqa = prompt.system(Dataset::Narrativeqa);
+            assert!(musique.starts_with(MUSIQUE_OPENING));
+            assert!(nqa.starts_with(NARRATIVEQA_OPENING));
+            assert_eq!(
+                &musique[MUSIQUE_OPENING.len()..],
+                &nqa[NARRATIVEQA_OPENING.len()..]
+            );
+            assert!(!nqa.contains("Wikipedia") && !nqa.contains("multi-hop"));
+        }
+    }
 
     fn hit(id: &str) -> Hit {
         Hit {

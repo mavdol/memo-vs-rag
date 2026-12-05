@@ -39,3 +39,7 @@ models/
 
 # Throwaway test runs (real runs in results/ are versioned)
 results/scratch-*/
+
+# NarrativeQA passages include IMSDb film scripts, not ours to redistribute
+# (rebuild: scripts/download_narrativeqa.sh, then cargo run --release -p corpus --bin narrativeqa)
+data/narrativeqa/corpus.jsonl

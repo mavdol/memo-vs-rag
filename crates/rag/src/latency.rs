@@ -28,6 +28,7 @@ use sqlx::PgPool;
 
 use crate::answers::{AnswerFile, Question, Record};
 use crate::chat::Chat;
+use crate::dataset::Dataset;
 use crate::embed::Embedder;
 use crate::rerank::Reranker;
 use crate::retrieve::Index;
@@ -82,6 +83,12 @@ fn load(folder: &Path) -> Result<Config> {
         .as_str()
         .context("config is not a string")?
         .to_owned();
+    let dataset = Dataset::of_settings(&settings);
+    ensure!(
+        dataset == Dataset::Musique.name(),
+        "{}: latency is measured on MuSiQue questions, this run is on {dataset}",
+        path.display()
+    );
     let method_name = field(&settings, "method")?.as_str().unwrap_or_default();
     let method = if method_name.starts_with("simple RAG") {
         Method::Simple {
@@ -155,6 +162,7 @@ impl Config {
                 prompt,
             } => {
                 let opts = tuned::Options {
+                    dataset: Dataset::Musique,
                     config: &self.name,
                     k,
                     candidates,
@@ -283,7 +291,8 @@ pub async fn run(env: &Env<'_>, data_dir: &Path, opts: Options<'_>) -> Result<()
         c.run(env, opts.out, None).await?;
     }
 
-    let answerable: Vec<Question> = crate::answers::expected(data_dir, 1000)?
+    let answerable: Vec<Question> = crate::answers::expected(data_dir, Dataset::Musique, 1000)?
+        .0
         .into_iter()
         .take(1000)
         .collect();

@@ -1,6 +1,7 @@
 """Score one configuration's answers with the LLM judge.
 
     uv run score.py results/<config>/answers.jsonl [--judge JUDGE|CROSSCHECK] [--concurrency 4] [--subset-size N]
+    uv run score.py results/narrativeqa/<config>/answers.jsonl --dataset narrativeqa
 
 Writes `judge.jsonl` next to the answers (one verdict per qid) and prints a summary.
 Re-running is incremental: each verdict stores the judge calls it took (`judgements`,
@@ -38,7 +39,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from gold import load_gold, load_jsonl, select_answers, subset_size
+from gold import add_dataset_arg, load_gold, load_jsonl, select_answers, subset_size
 from judge import RUBRIC_IDS, OpenAICompatJudge, judge_abstains, judge_correct
 
 
@@ -128,10 +129,11 @@ async def main() -> None:
     ap.add_argument("--judge", default="JUDGE", help="env prefix: JUDGE or CROSSCHECK")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--subset-size", type=int, default=subset_size(), help="default: SUBSET_SIZE in .env, else 1000")
+    add_dataset_arg(ap)
     args = ap.parse_args()
 
     model = OpenAICompatJudge(args.judge, args.concurrency)
-    gold = load_gold()
+    gold = load_gold(args.dataset)
     expected, by_answer = select_answers(load_jsonl(args.answers), gold, args.subset_size)
     answers = [by_answer[q] for q in expected if q in by_answer]
 
