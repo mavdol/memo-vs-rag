@@ -6,6 +6,7 @@ Expected values were checked against MuSiQue's reference implementation
 
 import pytest
 
+from gold import has_support, load_gold
 from official import answer_scores, normalize_answer, score, support_scores
 
 
@@ -47,3 +48,14 @@ def test_support_is_null_without_sources_field():
     g = {"refs": ["1986"], "supporting": ["p#1"]}
     assert score({"qid": "q", "answer": "1986"}, g)["support"] is None
     assert score({"qid": "q", "answer": "1986", "sources": []}, g)["support"]["f1"] == 0.0
+
+
+def test_narrativeqa_has_two_references_and_no_support():
+    gold = load_gold("narrativeqa")
+    assert len(gold) == 293
+    assert all(g["kind"] == "answerable" and len(g["refs"]) == 2 for g in gold.values())
+    # No gold passages: cited sources must not be scored (as 0 or otherwise).
+    assert not has_support(gold)
+    qid, g = next(iter(gold.items()))
+    assert score({"qid": qid, "answer": g["refs"][1], "sources": ["x#1"]}, g)["support"] is None
+    assert has_support(load_gold("musique"))

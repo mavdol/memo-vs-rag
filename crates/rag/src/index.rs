@@ -7,7 +7,11 @@
 //!    two models in one index would silently corrupt retrieval.
 //! 3. Embed every passage still missing a vector, in two formats: "title\ntext" (our RAG)
 //!    and text only (the MeMo paper's baselines). A passage whose text changed is re-embedded.
-//! 4. Record provenance in `index_meta`.
+//! 4. Record provenance in `index_meta`, including the dataset.
+//!
+//! One database per dataset (`dataset.rs`): step 1 deletes the passages the corpus lacks,
+//! so indexing NarrativeQA into the MuSiQue database would wipe the MuSiQue index. The
+//! dataset a database holds is checked before loading and before every query.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -20,6 +24,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 
+use crate::dataset::Dataset;
 use crate::embed::{Embedder, passage_text};
 
 /// Passages per embedding request (each request carries both formats: 2 × BATCH inputs).
@@ -57,6 +62,8 @@ fn sha256_hex(s: &str) -> String {
 }
 
 pub struct Options<'a> {
+    pub dataset: Dataset,
+    /// The dataset's folder.
     pub data_dir: &'a Path,
     pub reembed: bool,
     pub query_instruction: &'a str,
@@ -65,6 +72,7 @@ pub struct Options<'a> {
 pub async fn run(pool: &PgPool, embedder: &Embedder, opts: Options<'_>) -> Result<()> {
     let corpus: Vec<CorpusRow> = read_jsonl(&opts.data_dir.join("corpus.jsonl"))?;
     let paper: Vec<PaperEntry> = read_jsonl(&opts.data_dir.join("paper_index.jsonl"))?;
+    check_dataset(pool, opts.dataset).await?;
     load(pool, &corpus, &paper).await?;
 
     let (server_model, build) = embedder.server_info().await?;
@@ -81,6 +89,7 @@ pub async fn run(pool: &PgPool, embedder: &Embedder, opts: Options<'_>) -> Resul
     embed_missing(pool, embedder).await?;
 
     let mut meta = wanted;
+    meta.insert("dataset", opts.dataset.name().to_owned());
     meta.insert(
         "query_format",
         r"'Instruct: ' + instruction + '\nQuery:' + question".to_owned(),
@@ -89,6 +98,37 @@ pub async fn run(pool: &PgPool, embedder: &Embedder, opts: Options<'_>) -> Resul
     meta.insert("llama_cpp_build", build);
     write_meta(pool, &meta).await?;
     verify(pool, corpus.len(), paper.len()).await
+}
+
+/// The dataset held by a database with this `index_meta`. Indexes built before the dataset
+/// was recorded hold MuSiQue.
+fn held_dataset(stored: Option<&str>) -> &str {
+    stored.unwrap_or(Dataset::Musique.name())
+}
+
+fn ensure_same_dataset(held: &str, dataset: Dataset) -> Result<()> {
+    ensure!(
+        held == dataset.name(),
+        "this database holds the {held} index, not {}: check {} (see .env.example)",
+        dataset.name(),
+        dataset.env_var("DATABASE_URL")
+    );
+    Ok(())
+}
+
+/// Before loading: an empty database takes any dataset, otherwise only the one it holds.
+async fn check_dataset(pool: &PgPool, dataset: Dataset) -> Result<()> {
+    let has_passages: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM passages)")
+        .fetch_one(pool)
+        .await?;
+    if !has_passages {
+        return Ok(());
+    }
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT value FROM index_meta WHERE key = 'dataset'")
+            .fetch_optional(pool)
+            .await?;
+    ensure_same_dataset(held_dataset(stored.as_deref()), dataset)
 }
 
 async fn load(pool: &PgPool, corpus: &[CorpusRow], paper: &[PaperEntry]) -> Result<()> {
@@ -288,13 +328,18 @@ async fn verify(pool: &PgPool, n_corpus: usize, n_paper: usize) -> Result<()> {
     Ok(())
 }
 
-/// Before querying: the index must exist and queries must match how it was built (same
-/// embedding model on the server, same query instruction). Returns the instruction.
+/// Before querying: the index must exist, hold `dataset`, and queries must match how it was
+/// built (same embedding model on the server, same query instruction). Returns the instruction.
 ///
 /// A different model would compare question and passage vectors from two embedding spaces:
 /// retrieval would silently return noise. A different instruction would make the recorded
 /// provenance wrong. Changing the instruction only needs `rag index` (no re-embedding).
-pub async fn query_setup(pool: &PgPool, embedder: &Embedder, instruction: &str) -> Result<String> {
+pub async fn query_setup(
+    pool: &PgPool,
+    dataset: Dataset,
+    embedder: &Embedder,
+    instruction: &str,
+) -> Result<String> {
     let meta: BTreeMap<String, String> = sqlx::query("SELECT key, value FROM index_meta")
         .fetch_all(pool)
         .await?
@@ -306,6 +351,10 @@ pub async fn query_setup(pool: &PgPool, embedder: &Embedder, instruction: &str) 
         !meta.is_empty(),
         "the index is empty: run `rag index` first"
     );
+    ensure_same_dataset(
+        held_dataset(meta.get("dataset").map(String::as_str)),
+        dataset,
+    )?;
 
     let (server_model, _) = embedder.server_info().await?;
     let checks = [

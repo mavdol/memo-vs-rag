@@ -18,9 +18,26 @@ def load_jsonl(path: Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def load_gold() -> dict[str, dict]:
+DATASETS = ("musique", "narrativeqa")
+
+
+def add_dataset_arg(ap) -> None:
+    ap.add_argument(
+        "--dataset",
+        choices=DATASETS,
+        default="musique",
+        help="musique (data/) or narrativeqa (data/narrativeqa/); default musique",
+    )
+
+
+def load_gold(dataset: str = "musique") -> dict[str, dict]:
     """qid → {kind, question, refs, supporting}.
 
+    NarrativeQA (data/narrativeqa/questions.jsonl, built by crates/corpus --bin narrativeqa):
+    the MeMo paper's 293 questions, all answerable; refs = the 2 reference answers;
+    supporting = None, as NarrativeQA has no gold passages (support is not scored).
+
+    MuSiQue:
     answerable:   the 1,000 MuSiQue questions used by the MeMo paper (data/questions.jsonl,
                   built by crates/corpus); refs = answer + aliases.
     unanswerable: 50 MuSiQue questions whose evidence is only partly in the corpus
@@ -29,6 +46,21 @@ def load_gold() -> dict[str, dict]:
                   MuSiQue question has when all its evidence is available; it is used only
                   to tell pretraining knowledge from invention when a system does answer.
     """
+    if dataset == "narrativeqa":
+        gold = {
+            q["qid"]: {
+                "kind": "answerable",
+                "question": q["question"],
+                "refs": [q["answer"], *q["answer_aliases"]],
+                "supporting": None,
+            }
+            for q in load_jsonl(ROOT / "data/narrativeqa/questions.jsonl")
+        }
+        if not gold:
+            raise SystemExit(f"no gold data under {ROOT / 'data/narrativeqa'}: see its README.md")
+        return gold
+    if dataset != "musique":
+        raise SystemExit(f"unknown dataset {dataset!r}; known: {DATASETS}")
     gold = {}
     for q in load_jsonl(ROOT / "data/questions.jsonl"):
         gold[q["qid"]] = {
@@ -49,6 +81,11 @@ def load_gold() -> dict[str, dict]:
     if not gold:
         raise SystemExit(f"no gold data under {ROOT / 'data'}: build the corpus first")
     return gold
+
+
+def has_support(gold: dict[str, dict]) -> bool:
+    """Whether the dataset has gold supporting passages to score cited sources against."""
+    return all(g["supporting"] is not None for g in gold.values())
 
 
 def subset_size() -> int:

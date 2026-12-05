@@ -1,6 +1,6 @@
 //! The question set every configuration answers, and the answer files it writes.
 //!
-//! One `results/<config>/answers.jsonl` per configuration, one line per question:
+//! One `results/<config>/answers.jsonl` per configuration (NarrativeQA: `results/narrativeqa/<config>/`), one line per question:
 //! `{qid, config, answer, abstained, fallback, latency_ms, llm_calls, input_tokens,
 //! output_tokens, …}` (scored by python/eval). Runs are resumable: questions already in
 //! the file are skipped and new answers are appended as they arrive, so a crash or Ctrl-C
@@ -18,14 +18,18 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::dataset::Dataset;
+
 #[derive(Clone, Deserialize)]
 pub struct Question {
     pub qid: String,
     pub question: String,
 }
 
-/// The first `n` of the 1,000 questions (MeMo's order) + the 50 unanswerable ones.
-pub fn expected(data_dir: &Path, n: usize) -> Result<Vec<Question>> {
+/// The first `n` answerable questions (MeMo's order) + the dataset's unanswerable ones
+/// (MuSiQue: 50; NarrativeQA: none). `data_dir` is the dataset's folder. Also returns how
+/// many answerable questions were taken: fewer than `n` when the dataset is smaller.
+pub fn expected(data_dir: &Path, dataset: Dataset, n: usize) -> Result<(Vec<Question>, usize)> {
     let read = |name: &str| -> Result<Vec<Question>> {
         fs::read_to_string(data_dir.join(name))
             .with_context(|| format!("read {name}"))?
@@ -35,8 +39,11 @@ pub fn expected(data_dir: &Path, n: usize) -> Result<Vec<Question>> {
             .collect()
     };
     let mut qs: Vec<Question> = read("questions.jsonl")?.into_iter().take(n).collect();
-    qs.extend(read("subsets/unanswerable_50.jsonl")?);
-    Ok(qs)
+    let taken = qs.len();
+    if let Some(file) = dataset.unanswerable_file() {
+        qs.extend(read(file)?);
+    }
+    Ok((qs, taken))
 }
 
 /// The latency of each component of one answer, in milliseconds.
