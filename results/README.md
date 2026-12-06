@@ -16,6 +16,11 @@ One folder per configuration, each with:
 | `rag-tuned-evidence-full` | the final RAG searching all 11,655 paragraphs instead of the 3,598 of the benchmark corpus | 1,000 + 50 |
 | `rag-tuned-evidence-tuning` | the trial of the evidence-chain prompt on questions 1–300 that decided to keep it | 300 + 50 |
 | `rag-tuned-rerun` | `rag-tuned` run a second time on questions 1–300, to measure run-to-run noise | 300 + 50 |
+| `memo-faithful` | MeMo with the authors' 1.5B MuSiQue memory and their protocol and prompts, as published | 1,000 + 50 |
+| `memo-sources-only` | the same, with the final prompt's "may supplement with general knowledge" line replaced by "use only the memory bank content, else answer I don't know" | 1,000 + 50 |
+| `memo-sources-only-run2` | `memo-sources-only` run a second time, to measure MeMo's run-to-run noise (one of its stages samples at temperature 1.0) | 1,000 + 50 |
+
+MeMo folders also hold `traces.jsonl`: every executive reply and every question and answer exchanged with the memory. MeMo's `answer` is its own sentence (judged as is, as in the paper); `short_answer`, extracted by one extra executive call, is used only for EM / F1.
 
 To compare configurations with confidence intervals and paired tests:
 
@@ -36,6 +41,9 @@ The MeMo paper's NarrativeQA subset: 293 questions over 10 novels and film scrip
 | `narrativeqa/rag-simple-paper-k9` | the MeMo paper's RAG baseline: the passages its NarrativeQA baselines search, top 9, their prompt | 293 |
 | `narrativeqa/rag-tuned` | reranked, multi-turn RAG that cites its passages and may abstain | 293 |
 | `narrativeqa/rag-tuned-evidence` | the same with the evidence chain (the final RAG on MuSiQue) | 293 |
+| `narrativeqa/memo-faithful` | MeMo with the authors' 1.5B NarrativeQA memory, their protocol and prompts | 293 |
+| `narrativeqa/closed-book-gemini3flash-question` | Gemini-3-Flash answering from its own knowledge, no memory and no passages (`scripts/closed_book.py`) | 293 |
+| `narrativeqa/closed-book-gemini3flash-title` | the same, with the work's title added to the question | 293 |
 
 ```sh
 cd python/eval
