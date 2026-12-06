@@ -60,6 +60,15 @@ impl Dataset {
         }
     }
 
+    /// MeMo trains one memory per dataset. The served file must be this dataset's memory
+    /// (`scripts/serve_memory.sh`, `MEMORY_GGUF`): its name starts with this prefix.
+    pub fn memo_memory_prefix(self) -> &'static str {
+        match self {
+            Dataset::Musique => "memo-official-",
+            Dataset::Narrativeqa => "memo-nqa-",
+        }
+    }
+
     /// Records the dataset in a run's settings. MuSiQue runs predate this key and keep their
     /// settings unchanged, so they can still be resumed and re-timed.
     pub fn tag(self, settings: &mut Value) {
@@ -99,6 +108,10 @@ mod tests {
         assert_eq!(Dataset::of_settings(&settings), "musique");
         Dataset::Narrativeqa.tag(&mut settings);
         assert_eq!(Dataset::of_settings(&settings), "narrativeqa");
+
+        assert!("memo-official-bf16.gguf".starts_with(Dataset::Musique.memo_memory_prefix()));
+        assert!(!"memo-official-bf16.gguf".starts_with(Dataset::Narrativeqa.memo_memory_prefix()));
+        assert!(!"memo-nqa-bf16.gguf".starts_with(Dataset::Musique.memo_memory_prefix()));
 
         assert_eq!(Dataset::Musique.env_var("DATABASE_URL"), "DATABASE_URL");
         assert_eq!(

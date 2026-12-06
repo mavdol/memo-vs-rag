@@ -1,0 +1,13 @@
+{
+  "config": "closed-book-gemini3flash-title",
+  "dataset": "narrativeqa",
+  "max_tokens": 4096,
+  "method": "closed book: the model answers from its own knowledge, no memory, no passages",
+  "model": "google/gemini-3-flash-preview",
+  "prompt": "Answer this question about {title} from your own knowledge. Answer in one or two sentences. If you do not know, answer \"I don't know\".\n\nQuestion: {question}",
+  "provider": "Google",
+  "reasoning": "default",
+  "subset_size": 293,
+  "temperature": 0.0,
+  "variant": "title"
+}

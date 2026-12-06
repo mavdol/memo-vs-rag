@@ -1,0 +1,35 @@
+{
+  "attempts_per_question": 3,
+  "config": "scratch-memo-nqa-pilot",
+  "dataset": "narrativeqa",
+  "dead_end_threshold": 3,
+  "executive_max_tokens": 4096,
+  "executive_model": "deepseek-flash",
+  "executive_thinking": "disabled",
+  "executive_top_p": 0.95,
+  "final_instruction_7": "7. If the memory bank content is insufficient, you may supplement with general knowledge, but clearly separate this from the memory-based information.",
+  "max_answer_turns": 8,
+  "max_entity_turns": 7,
+  "memory_file": "memo-nqa-bf16.gguf",
+  "memory_max_tokens": 512,
+  "memory_model": "memo-official",
+  "memory_sampling": {
+    "repeat_last_n": 1024,
+    "repeat_penalty": 1.1,
+    "top_k": 20,
+    "top_p": 0.8
+  },
+  "method": "MeMo structured multi-turn protocol (port of github.com/arunv3rma/MeMo @ a679d32, evaluation_pipeline/structured_multi_turn)",
+  "short_answer_prompt": "Below are a question and a system's answer to it. Extract the short answer the system gives, as it would appear in a quiz answer key: a name, date, number or short phrase, taken from the system's answer. Do not correct it, complete it or add anything. If the system names several candidates, take the one it presents as its answer. If it gives no answer (it declines or says it does not know), return an empty string.\n\nReply with one JSON object: {\"short_answer\": \"<short answer or empty>\"}",
+  "subset_size": 293,
+  "temperatures": {
+    "executive_answer": 1.0,
+    "executive_entity": 0.4,
+    "executive_final": 0.3,
+    "executive_grounding": 0.4,
+    "memory_answer": 0.3,
+    "memory_entity": 0.1,
+    "memory_grounding": 0.1
+  },
+  "variant": "faithful"
+}
