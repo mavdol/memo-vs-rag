@@ -40,6 +40,7 @@ use serde_json::{Value, json};
 
 use crate::answers::{AnswerFile, Latency, Question, Record, answer_all};
 use crate::chat::{Chat, first_json};
+use crate::dataset::Dataset;
 
 const GROUNDING: &str = include_str!("memo_prompts/grounding.txt");
 const ENTITY_PINNING: &str = include_str!("memo_prompts/entity_pinning.txt");
@@ -118,6 +119,7 @@ impl Variant {
 
 pub struct Options<'a> {
     pub config: &'a str,
+    pub dataset: Dataset,
     pub variant: Variant,
     pub max_entity_turns: usize,
     pub max_answer_turns: usize,
@@ -945,7 +947,7 @@ pub(crate) async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
 
 pub(crate) fn settings(cx: &Ctx<'_>, n: usize, memory_file: &str) -> Value {
     let o = cx.opts;
-    json!({
+    let mut settings = json!({
         "config": o.config,
         "method": "MeMo structured multi-turn protocol (port of github.com/arunv3rma/MeMo @ a679d32, evaluation_pipeline/structured_multi_turn)",
         "variant": o.variant.name(),
@@ -968,7 +970,9 @@ pub(crate) fn settings(cx: &Ctx<'_>, n: usize, memory_file: &str) -> Value {
         "memory_max_tokens": MEMORY_MAX_TOKENS,
         "short_answer_prompt": EXTRACT_PROMPT,
         "subset_size": n,
-    })
+    });
+    o.dataset.tag(&mut settings);
+    settings
 }
 
 pub async fn run(
@@ -984,6 +988,12 @@ pub async fn run(
         opts: &opts,
     };
     let memory_file = memory.server_file().await?;
+    anyhow::ensure!(
+        memory_file.starts_with(opts.dataset.memo_memory_prefix()),
+        "the memory server runs {memory_file}, not MeMo's {} memory ({}*): restart it with MEMORY_GGUF set (scripts/serve_memory.sh)",
+        opts.dataset.name(),
+        opts.dataset.memo_memory_prefix()
+    );
     let mut file = AnswerFile::open_run(
         opts.results_dir,
         opts.config,

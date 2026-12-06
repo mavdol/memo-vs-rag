@@ -357,11 +357,6 @@ async fn main() -> Result<()> {
                     Err(_) => Ok(default),
                 }
             };
-            // MeMo on NarrativeQA needs MeMo's NarrativeQA memory, not served yet.
-            anyhow::ensure!(
-                dataset == dataset::Dataset::Musique,
-                "memo runs on MuSiQue only for now"
-            );
             let executive = chat::Chat::from_env()?;
             let memory = chat::Chat::memory_from_env("MEMO_OFFICIAL")?;
             let (mut questions, n) = answers::expected(&data_dir, dataset, subset_size(n))?;
@@ -380,6 +375,7 @@ async fn main() -> Result<()> {
                 n,
                 memo::Options {
                     config: &config,
+                    dataset,
                     variant,
                     // MeMo's defaults (their eval script and paper, appendix J.1): 7 / 8 / 3.
                     max_entity_turns: budget("MEMO_MAX_ENTITY_TURNS", 7)?,

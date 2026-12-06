@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["transformers>=4.57", "torch>=2.4", "accelerate>=1"]
+# dependencies = ["transformers>=4.57", "torch>=2.4", "accelerate>=1", "ijson>=3"]
 # ///
 """Check that the llama.cpp memory server reproduces MeMo's original memory model.
 
@@ -10,6 +10,8 @@
     uv run scripts/check_memory_fidelity.py       # 2. checks them against the original weights
 
 Another conversion: MEMORY_GGUF=memo-official-q8_0.gguf for both the server and the check.
+MeMo's NarrativeQA memory: MEMO_DATASET=narrativeqa (and MEMORY_GGUF=memo-nqa-bf16.gguf for the
+server), same check on questions from its own training file.
 
 MeMo's MuSiQue memory (Qwen2.5-1.5B fully fine-tuned by the authors) is served from our GGUF
 conversion (scripts/download_models.sh). The authors served it with vLLM in bfloat16. We test
@@ -29,6 +31,8 @@ every divergence a near tie of the original model (gap 0.00 in 5 of 6). The 90 %
 before measuring and is too strict: the unquantized conversion misses it too, because the
 original model often scores two tokens exactly equal in bfloat16 and different arithmetic
 (CPU vs Metal) breaks such ties differently. The runs use BF16 (see the experiment plan).
+NarrativeQA memory (6 Dec, BF16): prompts identical 40/40; identical replies 30/40, every
+divergence a near tie (gap 0.00 in 9 of 10, 0.12 once): the same picture.
 
 Why teacher forcing: generating token by token in bfloat16 on a Mac CPU takes minutes per
 reply (PyTorch has no fast bfloat16 path there); one forward pass per reply takes seconds.
@@ -49,10 +53,32 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "Glow-AI/QWEN2.5-1.5b_instruct-MSQ1000_step1-5_with_N_neg_batchsize256_best_epoch"
-REVISION = "48bc49c6d0dd992fa22d96de14b99c11351d6392"
-LOCAL = ROOT / "models" / "memo-official-hf"
-QA_FILE = ROOT / "data/raw/memo/msq_subset1000_numsamplingepochs1_step1-5_with_N_neg_docs.json"
+DATASET = os.environ.get("MEMO_DATASET", "musique")
+# Per dataset: the memory (Hugging Face repo, revision, local copy, served file) and the QA
+# file it was trained on (MeMo's dataset on Hugging Face, Glow-AI/MeMo, training_qas/).
+MEMORIES = {
+    "musique": {
+        "repo": "Glow-AI/QWEN2.5-1.5b_instruct-MSQ1000_step1-5_with_N_neg_batchsize256_best_epoch",
+        "revision": "48bc49c6d0dd992fa22d96de14b99c11351d6392",
+        "local": "memo-official-hf",
+        "gguf": "memo-official-bf16.gguf",
+        "qa": ROOT / "data/raw/memo/msq_subset1000_numsamplingepochs1_step1-5_with_N_neg_docs.json",
+    },
+    "narrativeqa": {
+        "repo": "Glow-AI/QWEN2.5-1.5b_instruct-NQA10_step1-5_batchsize512_best_epoch",
+        "revision": "a17131f967b4114598199be95e509de4aaff04b9",
+        "local": "memo-nqa-hf",
+        "gguf": "memo-nqa-bf16.gguf",
+        # 556 MB: streamed, never stored or loaded whole (8 GB Macs, server running).
+        "qa": "https://huggingface.co/datasets/Glow-AI/MeMo/resolve/e1f4b454d040fab7990943ad441b1d7f536dacd0"
+              "/training_qas/narrativeqa/NQA_validsplit_subset10_numsamplingepochs1_step1-5.json",
+    },
+}
+if DATASET not in MEMORIES:
+    raise SystemExit(f"MEMO_DATASET={DATASET!r}: one of {', '.join(MEMORIES)}")
+MEMORY = MEMORIES[DATASET]
+REPO, REVISION = MEMORY["repo"], MEMORY["revision"]
+LOCAL = ROOT / "models" / MEMORY["local"]
 SERVER = os.environ.get("MEMO_OFFICIAL_BASE_URL", "http://localhost:8081/v1").removesuffix("/v1")
 N_QUESTIONS, MAX_NEW_TOKENS, NEAR_TIE = 40, 256, 1.0
 
@@ -74,12 +100,47 @@ def memory_prompt(question: str) -> str:
 
 def load_sample() -> list[str]:
     """Training questions from MeMo's own QA file, both kinds (single-paragraph and cross-document)."""
-    records = json.loads(QA_FILE.read_text())["qa_pairs_cache"]
+    qa = MEMORY["qa"]
+    if isinstance(qa, Path):
+        records = json.loads(qa.read_text())["qa_pairs_cache"]
+        rng = random.Random(0)
+        pairs = [(r.get("type", "surface"), p["question"]) for r in records if "error" not in r for p in r["qa_pairs"]]
+        surface = [q for t, q in pairs if t == "surface"]
+        crossdoc = [q for t, q in pairs if t == "crossdoc"]
+        return rng.sample(surface, N_QUESTIONS // 2) + rng.sample(crossdoc, N_QUESTIONS // 2)
+    return streamed_sample(qa)
+
+
+def streamed_sample(url: str) -> list[str]:
+    """Same sample from a QA file read as a stream: a seeded reservoir per kind, so the file is
+    never held in memory. Cached, so the file is read once."""
+    cache = ROOT / "models" / "fidelity" / f"memory-sample-{hashlib.sha256(url.encode()).hexdigest()[:16]}.json"
+    if cache.exists():
+        return json.loads(cache.read_text())
+    import ijson
+
+    k = N_QUESTIONS // 2
     rng = random.Random(0)
-    pairs = [(r.get("type", "surface"), p["question"]) for r in records if "error" not in r for p in r["qa_pairs"]]
-    surface = [q for t, q in pairs if t == "surface"]
-    crossdoc = [q for t, q in pairs if t == "crossdoc"]
-    return rng.sample(surface, N_QUESTIONS // 2) + rng.sample(crossdoc, N_QUESTIONS // 2)
+    reservoirs: dict[str, list[str]] = {"surface": [], "crossdoc": []}
+    seen = {"surface": 0, "crossdoc": 0}
+    with urllib.request.urlopen(url, timeout=60) as f:
+        for r in ijson.items(f, "qa_pairs_cache.item"):
+            kind = r.get("type", "surface")
+            if "error" in r or kind not in reservoirs:
+                continue
+            for p in r["qa_pairs"]:
+                seen[kind] += 1
+                if len(reservoirs[kind]) < k:
+                    reservoirs[kind].append(p["question"])
+                elif (j := rng.randrange(seen[kind])) < k:
+                    reservoirs[kind][j] = p["question"]
+    print(f"sampled from {seen['surface']:,} single-chunk and {seen['crossdoc']:,} cross-chunk training questions")
+    sample = reservoirs["surface"] + reservoirs["crossdoc"]
+    if len(sample) != N_QUESTIONS:
+        raise SystemExit(f"only {len(sample)} questions sampled: {seen}")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(sample, indent=1))
+    return sample
 
 
 def post(path: str, body: dict) -> dict:
@@ -160,7 +221,7 @@ def reference(prompts: list[str], srv: dict) -> list[dict]:
 
 def main() -> int:
     prompts = [memory_prompt(q) for q in load_sample()]
-    model_file = os.environ.get("MEMORY_GGUF", "memo-official-bf16.gguf")
+    model_file = os.environ.get("MEMORY_GGUF", MEMORY["gguf"])
     srv = served(prompts, model_file)
     if srv is None:
         print(f"no server at {SERVER} and no recorded replies: start scripts/serve_memory.sh and re-run")

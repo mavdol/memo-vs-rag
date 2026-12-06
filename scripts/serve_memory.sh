@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Serve MeMo's MuSiQue memory with llama.cpp (Metal on Apple Silicon), OpenAI-compatible:
+# Serve one of MeMo's memories with llama.cpp (Metal on Apple Silicon), OpenAI-compatible:
 #   POST http://localhost:8081/v1/chat/completions
 # Runs in the foreground; stop with Ctrl-C. Model: scripts/download_models.sh.
 #
@@ -16,7 +16,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-# MEMORY_GGUF: another conversion in models/memo-official/ (memo-official-q8_0.gguf).
+# MEMORY_GGUF: another file in models/memo-official/: memo-nqa-bf16.gguf (MeMo's NarrativeQA
+# memory; `rag memo --dataset narrativeqa` refuses any other) or memo-official-q8_0.gguf.
 MODEL="$ROOT/models/memo-official/${MEMORY_GGUF:-memo-official-bf16.gguf}"
 PORT="${MEMORY_PORT:-8081}"
 

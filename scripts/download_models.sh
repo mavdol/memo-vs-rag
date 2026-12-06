@@ -69,4 +69,30 @@ if [[ ! -f "$MEMORY" ]]; then
       --outtype q8_0 --outfile "models/memo-official/memo-official-q8_0.gguf"
 fi
 
+# MeMo's memory for NarrativeQA (Glow-AI): same base model and recipe, trained on their QA pairs
+# for the 10 NarrativeQA documents. BF16 only (the runs). The weights are checked against the
+# SHA-256 Hugging Face records (a first download over the Xet protocol came back corrupted, same
+# size, other bytes); HF_HUB_DISABLE_XET=1 downloads over plain HTTPS.
+# The original weights stay in models/memo-nqa-hf for scripts/check_memory_fidelity.py.
+MEMORY_NQA="models/memo-official/memo-nqa-bf16.gguf"
+if [[ ! -f "$MEMORY_NQA" ]]; then
+  hf download Glow-AI/QWEN2.5-1.5b_instruct-NQA10_step1-5_batchsize512_best_epoch \
+    --revision a17131f967b4114598199be95e509de4aaff04b9 \
+    --local-dir models/memo-nqa-hf
+  if command -v sha256sum >/dev/null; then SHA=(sha256sum); else SHA=(shasum -a 256); fi
+  "${SHA[@]}" -c <(echo "8788635550a3d3fcb06b49d46928128367e2774ad073cd93e51224b1fbc0a3bb  models/memo-nqa-hf/model.safetensors")
+  LLAMA_CPP=b1b770d90d94cad9e9ea5b993bdbc383a522fb28
+  SRC="$(mktemp -d)"
+  trap 'rm -rf "$SRC"' EXIT
+  curl -sL "https://github.com/ggml-org/llama.cpp/archive/$LLAMA_CPP.tar.gz" \
+    | tar xz -C "$SRC" --strip-components=1 \
+        "llama.cpp-$LLAMA_CPP/convert_hf_to_gguf.py" "llama.cpp-$LLAMA_CPP/gguf-py" "llama.cpp-$LLAMA_CPP/conversion"
+  mkdir -p "$(dirname "$MEMORY_NQA")"
+  uv run --no-project --python 3.12 \
+    --with "torch>=2.4" --with "transformers>=4.45" --with sentencepiece \
+    --with protobuf --with numpy --with safetensors \
+    python "$SRC/convert_hf_to_gguf.py" models/memo-nqa-hf \
+      --outtype bf16 --outfile "$MEMORY_NQA"
+fi
+
 ls -lh models/*/*.gguf
