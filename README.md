@@ -1,1 +1,1 @@
-# memory-guided-rag
+# memory-guided-rag (MeMo vs RAG Test)
